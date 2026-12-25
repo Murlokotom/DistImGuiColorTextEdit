@@ -424,15 +424,22 @@ bool InvisibleButton(const char* str_id, const ImVec2& size, ImGuiButtonFlags fl
     return g_ui != nullptr && g_ui->invisible_button(g_host->user, str_id, size.x, size.y, static_cast<int32_t>(flags)) != 0;
 }
 
-bool InputText(const char* label, char* buf, size_t buf_size, ImGuiInputTextFlags flags, ImGuiInputTextCallback callback, void* user_data)
+bool InputText(const char* label, char* buf, size_t buf_size, ImGuiInputTextFlags flags, ImGuiInputTextCallback /*callback*/, void* /*user_data*/)
 {
-    if (g_ui == nullptr)
+    if (g_ui == nullptr || buf == nullptr || buf_size == 0)
     {
         return false;
     }
-    void* callback_ptr = nullptr;
-    std::memcpy(&callback_ptr, &callback, sizeof(callback_ptr) < sizeof(callback) ? sizeof(callback_ptr) : sizeof(callback));
-    return g_ui->input_text(g_host->user, label, buf, static_cast<uint32_t>(buf_size), static_cast<int32_t>(flags), callback_ptr, user_data) != 0;
+    const bool changed = g_ui->input_text(g_host->user, label, buf, static_cast<int32_t>(flags)) != 0;
+    uint32_t length = 0u;
+    const char* result = g_ui->input_text_result(g_host->user, &length);
+    if (result != nullptr)
+    {
+        const size_t copy = length < buf_size - 1u ? static_cast<size_t>(length) : buf_size - 1u;
+        std::memcpy(buf, result, copy);
+        buf[copy] = '\0';
+    }
+    return changed;
 }
 
 void TextUnformatted(const char* text, const char* text_end)
