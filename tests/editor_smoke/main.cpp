@@ -216,7 +216,7 @@ int main(int argc, char** argv)
     const int changes_before = ImGuiColorTextEdit::GetChangeCount(editor);
     CHECK(changes_before >= 1, "SetText bumped the change counter");
 
-    // 5. Render: the editor draws through host services draw_mesh with its own font atlas.
+    // 5. Render: the editor draws into the host draw list through the UI tunnel.
     FrameResult frame;
     for (int i = 0; i < 4; i++)
     {

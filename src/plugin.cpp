@@ -1,10 +1,11 @@
-// ImGuiColorTextEdit as an isolated distimgui widget plugin (host services version 4).
+// ImGuiColorTextEdit as an isolated distimgui widget plugin (host services version 5, UI tunnel v4).
 //
-// The unmodified upstream sources (third_party/ImGuiColorTextEdit) are compiled into this plugin
-// together with a private, hidden copy of Dear ImGui. The plugin never imports Dear ImGui or
-// distimgui from the host: it owns its context, its font atlas, its heap (static libstdc++), and it
-// talks to the host only through the C services table (input snapshot, texture creation, mesh
-// submission, clipboard).
+// The unmodified upstream sources (third_party/ImGuiColorTextEdit) are compiled against the host's
+// Dear ImGui headers for types, enums and flags only; no Dear ImGui source is compiled into or
+// linked by the plugin. Every Dear ImGui call is implemented by imgui_tunnel_shim.cpp and forwarded
+// to the host through distimgui_ui_tunnel, which executes it on the host's own Dear ImGui context
+// and current window. The plugin never imports Dear ImGui or distimgui from the host; it owns its
+// heap (static libstdc++) and talks to the host only through the C services table.
 //
 // The tunnel module "colortextedit" exposes free functions instead of the editor's classes; every
 // editor instance lives inside the plugin behind an integer handle.
@@ -1237,10 +1238,10 @@ const char* PluginManifest()
         m.services(5, 5)
             .capability("widgets", "true")
             .capability("text_editor", "true")
-            .capability("ui_tunnel", "1")
+            .capability("ui_tunnel", "4")
             .requirement("host_services", "5")
             .widget("colortextedit", "CreateEditor", "", 0, 0, "int", "Creates an editor inside the plugin; returns its handle (0 on failure)")
-            .widget("colortextedit", "DestroyEditor", "int", 1, 1, "void", "Destroys an editor and releases its host textures")
+            .widget("colortextedit", "DestroyEditor", "int", 1, 1, "void", "Destroys an editor and releases its resources")
             .widget("colortextedit",
                     "ShowEditor",
                     "int,str,vec2,int,int",
@@ -1248,22 +1249,85 @@ const char* PluginManifest()
                     5,
                     "int",
                     "Shows the editor in the current host window (title, size, child flags, window flags); returns 1 when changed")
+            .widget("colortextedit", "SetFocus", "int", 1, 1, "void", "Gives keyboard focus to the editor on the next ShowEditor")
             .widget("colortextedit", "SetText", "int,str", 2, 2, "void", "Replaces the document (UTF-8)")
             .widget("colortextedit", "GetText", "int,buf", 2, 2, "int", "Copies the document into a caller buffer; returns its length")
-            .widget("colortextedit", "SetLanguage", "int,str", 2, 2, "int", "Selects a language by name; returns 1 when found")
+            .widget("colortextedit", "IsEmpty", "int", 1, 1, "int", "Whether the document is empty")
+            .widget("colortextedit", "GetLineCount", "int", 1, 1, "int", "Number of lines in the document")
+            .widget("colortextedit", "GetLineText", "int,int,buf", 3, 3, "int", "Copies one line into a caller buffer; returns its length")
+            .widget("colortextedit",
+                    "GetSectionText",
+                    "int,int,int,int,int,buf",
+                    6,
+                    6,
+                    "int",
+                    "Copies a text section (start line/index .. end line/index) into a caller buffer")
             .widget("colortextedit", "GetLanguageNames", "buf", 1, 1, "int", "Newline-separated names of the built-in languages")
+            .widget("colortextedit", "SetLanguage", "int,str", 2, 2, "int", "Selects a language by name; returns 1 when found")
+            .widget("colortextedit", "SetLanguageByExtension", "int,str", 2, 2, "int", "Selects a language by file extension; returns 1 when found")
             .widget("colortextedit", "GetLanguageName", "int,buf", 2, 2, "int", "Name of the editor's current language")
+            .widget("colortextedit", "GetPaletteColorCount", "", 0, 0, "int", "Number of palette entries")
             .widget("colortextedit", "SetDarkPalette", "int", 1, 1, "void", "Applies the dark palette")
             .widget("colortextedit", "SetLightPalette", "int", 1, 1, "void", "Applies the light palette")
             .widget("colortextedit", "SetPaletteColor", "int,int,int", 3, 3, "void", "Overrides one palette entry (0xRRGGBBAA)")
-            .widget("colortextedit", "SetReadOnlyEnabled", "int,int", 2, 2, "void", "Toggles read-only mode")
+            .widget("colortextedit", "GetPaletteColor", "int,int", 2, 2, "int", "Reads one palette entry (0xRRGGBBAA)")
+            .widget("colortextedit", "SetInsertSpacesOnTabs", "int,int", 2, 2, "void", "Sets the flag; toggles spaces instead of tab characters")
+            .widget("colortextedit", "IsInsertSpacesOnTabs", "int", 1, 1, "int", "Reads the flag; toggles spaces instead of tab characters")
+            .widget("colortextedit", "SetWordWrapEnabled", "int,int", 2, 2, "void", "Sets the flag; toggles word wrap")
+            .widget("colortextedit", "IsWordWrapEnabled", "int", 1, 1, "int", "Reads the flag; toggles word wrap")
+            .widget("colortextedit", "SetReadOnlyEnabled", "int,int", 2, 2, "void", "Sets the flag; toggles read-only mode")
+            .widget("colortextedit", "IsReadOnlyEnabled", "int", 1, 1, "int", "Reads the flag; toggles read-only mode")
+            .widget("colortextedit", "SetCaretsVisible", "int,int", 2, 2, "void", "Sets the flag; toggles caret rendering")
+            .widget("colortextedit", "IsCaretsVisible", "int", 1, 1, "int", "Reads the flag; toggles caret rendering")
+            .widget("colortextedit", "SetAutoIndentEnabled", "int,int", 2, 2, "void", "Sets the flag; toggles auto-indent")
+            .widget("colortextedit", "IsAutoIndentEnabled", "int", 1, 1, "int", "Reads the flag; toggles auto-indent")
+            .widget("colortextedit", "SetShowWhitespacesEnabled", "int,int", 2, 2, "void", "Sets the flag; toggles whitespace rendering")
+            .widget("colortextedit", "IsShowWhitespacesEnabled", "int", 1, 1, "int", "Reads the flag; toggles whitespace rendering")
+            .widget("colortextedit", "SetShowLineNumbersEnabled", "int,int", 2, 2, "void", "Sets the flag; toggles line numbers")
+            .widget("colortextedit", "IsShowLineNumbersEnabled", "int", 1, 1, "int", "Reads the flag; toggles line numbers")
+            .widget("colortextedit", "SetShowMiniMapEnabled", "int,int", 2, 2, "void", "Sets the flag; toggles the minimap")
+            .widget("colortextedit", "IsShowMiniMapEnabled", "int", 1, 1, "int", "Reads the flag; toggles the minimap")
+            .widget(
+                "colortextedit", "SetShowCurrentLineHighlightEnabled", "int,int", 2, 2, "void", "Sets the flag; toggles the current line highlight")
+            .widget("colortextedit", "IsShowCurrentLineHighlightEnabled", "int", 1, 1, "int", "Reads the flag; toggles the current line highlight")
+            .widget("colortextedit", "SetShowMatchingBrackets", "int,int", 2, 2, "void", "Sets the flag; toggles matching bracket highlights")
+            .widget("colortextedit", "IsShowingMatchingBrackets", "int", 1, 1, "int", "Reads the flag; toggles matching bracket highlights")
+            .widget("colortextedit", "SetShowCodeBlockLines", "int,int", 2, 2, "void", "Sets the flag; toggles code block background lines")
+            .widget("colortextedit", "IsShowingCodeBlockLines", "int", 1, 1, "int", "Reads the flag; toggles code block background lines")
+            .widget("colortextedit", "SetCompletePairedGlyphs", "int,int", 2, 2, "void", "Sets the flag; toggles automatic closing of paired glyphs")
+            .widget("colortextedit", "IsCompletingPairedGlyphs", "int", 1, 1, "int", "Reads the flag; toggles automatic closing of paired glyphs")
+            .widget("colortextedit", "SetLineFoldingEnabled", "int,int", 2, 2, "void", "Sets the flag; toggles line folding")
+            .widget("colortextedit", "IsLineFoldingEnabled", "int", 1, 1, "int", "Reads the flag; toggles line folding")
+            .widget("colortextedit", "SetOverwriteEnabled", "int,int", 2, 2, "void", "Sets the flag; toggles overwrite mode")
+            .widget("colortextedit", "IsOverwriteEnabled", "int", 1, 1, "int", "Reads the flag; toggles overwrite mode")
+            .widget("colortextedit", "SetSmoothScrollingEnabled", "int,int", 2, 2, "void", "Sets the flag; toggles smooth scrolling")
+            .widget("colortextedit", "IsSmoothScrollingEnabled", "int", 1, 1, "int", "Reads the flag; toggles smooth scrolling")
             .widget("colortextedit", "SetTabSize", "int,int", 2, 2, "void", "Tab width in spaces")
-            .widget("colortextedit", "SetCursor", "int,int,int", 3, 3, "void", "Sets the cursor to (line, index)")
-            .widget("colortextedit", "GetCursorPosition", "int,int,int", 3, 3, "void", "Reads the cursor position through in/out pointers")
+            .widget("colortextedit", "GetTabSize", "int", 1, 1, "int", "Tab width in spaces")
+            .widget("colortextedit", "SetLineSpacing", "int,float", 2, 2, "void", "Line spacing multiplier")
+            .widget("colortextedit", "GetLineSpacing", "int,float", 2, 2, "void", "Reads the line spacing multiplier through an in/out pointer")
+            .widget("colortextedit", "CanUndo", "int", 1, 1, "int", "Whether an undo step is available")
+            .widget("colortextedit", "CanRedo", "int", 1, 1, "int", "Whether a redo step is available")
             .widget("colortextedit", "Undo", "int", 1, 1, "void", "Undoes the last transaction")
             .widget("colortextedit", "Redo", "int", 1, 1, "void", "Redoes the last undone transaction")
+            .widget("colortextedit", "Cut", "int", 1, 1, "void", "Cuts the selection to the host clipboard")
             .widget("colortextedit", "Copy", "int", 1, 1, "void", "Copies the selection to the host clipboard")
             .widget("colortextedit", "Paste", "int", 1, 1, "void", "Pastes from the host clipboard")
+            .widget("colortextedit", "SelectAll", "int", 1, 1, "void", "Selects the whole document")
+            .widget("colortextedit", "ClearCursors", "int", 1, 1, "void", "Removes all secondary cursors and selections")
+            .widget("colortextedit", "SetCursor", "int,int,int", 3, 3, "void", "Sets the cursor to (line, index)")
+            .widget("colortextedit", "GetCursorPosition", "int,int,int", 3, 3, "void", "Reads the cursor position through in/out pointers")
+            .widget("colortextedit",
+                    "ScrollToLine",
+                    "int,int,int",
+                    3,
+                    3,
+                    "void",
+                    "Scrolls to a line with a vertical alignment (0 top, 1 middle, 2 bottom)")
+            .widget("colortextedit", "AddMarker", "int,int,int,int,str,str", 6, 6, "void", "Adds a line/selection marker with colours and tooltips")
+            .widget("colortextedit", "ClearMarkers", "int", 1, 1, "void", "Removes all markers")
+            .widget("colortextedit", "AddSquiggle", "int,int,int,int,int,int,int,str,int", 9, 9, "void", "Adds a squiggle over a text range")
+            .widget("colortextedit", "ClearSquiggles", "int", 1, 1, "void", "Removes all squiggles")
             .widget("colortextedit", "GetChangeCount", "int", 1, 1, "int", "Monotonic document change counter");
         return m.json();
     }();

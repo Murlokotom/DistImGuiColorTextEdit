@@ -28,6 +28,9 @@ Dear ImGui, so the plugin extends **the tunnel instead of embedding Dear ImGui**
   the editor draws directly into the host's draw list with the host's font, layout, input and
   clipping. Nothing is rendered in a second ImGui instance and no host pointer is kept.
 
+The complete usage guide (host-side API, an example for every function, tunnel notes and broker
+calls) is in [`doc/usage.md`](doc/usage.md).
+
 `ShowEditor` therefore only runs `TextEditor::Render()` inside the host window. Before the call the
 shim snapshots the host frame state (`get_frame_state`: `ImGuiIO` fields, `ImGuiStyle` values, font
 metrics, current window `InnerRect`/scrollbars, viewport, clip rect and the queued UTF-8 text that

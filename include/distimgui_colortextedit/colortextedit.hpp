@@ -3,9 +3,10 @@
 /**
  * ImGuiColorTextEdit as a distimgui isolated widget plugin.
  *
- * The plugin embeds the unmodified sources of https://github.com/goossens/ImGuiColorTextEdit
- * together with a private copy of Dear ImGui; the host shares nothing but the C ABI from
- * distimgui and the services table (host services version 4).
+ * The plugin embeds the unmodified sources of https://github.com/goossens/ImGuiColorTextEdit;
+ * they are compiled against the host's Dear ImGui headers for types and enums only and every Dear
+ * ImGui call goes through the host UI tunnel (host services version 5, UI tunnel version 4). No
+ * Dear ImGui source is compiled into the plugin.
  *
  * This header is the host-side abstraction layer: it turns the editor's classes (TextEditor,
  * Language, Palette, document, cursors, ...) into free functions that look like Dear ImGui calls
@@ -19,8 +20,8 @@
  *     // in your frame, inside a host window:
  *     ImGuiColorTextEdit::ShowEditor(editor, "source");
  *
- * Requires distimgui host services v4 (io_get_state, draw_mesh, clipboard) and the plugin loaded
- * through dist_imgui_loader: its tunnel module is "colortextedit".
+ * Requires distimgui host services v5 (with the UI tunnel) and the plugin loaded through
+ * dist_imgui_loader: its tunnel module is "colortextedit".
  */
 
 #include "imgui.h"

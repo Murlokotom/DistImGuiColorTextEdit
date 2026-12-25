@@ -71,11 +71,11 @@ services version 4 that already existed (input snapshot `io_get_state`, clipboar
 
 ## Limits and future work
 
-- The UI tunnel passes a few plugin pointers into host calls (`InputText` buffer and its resize
-  callback, `calc_text_size` text pointers); these are valid for the call and require the plugin and
-  the host to share an address space, which is true for an in-process isolated plugin. The broker
-  process (E-1..E-3) has no UI tunnel yet; running the editor across the broker would need a
-  serialized form of these calls.
+- UI tunnel v3 made `InputText` host-buffer owned (`input_text` / `input_text_result`) and the
+  value-based widgets use result structs, so no plugin callback or buffer pointer crosses the
+  boundary for the widgets the editor uses. The broker process serves the UI tunnel over IPC
+  (`UI_CALL`/`UI_REPLY`, `tests/broker_area` in DistVisualNodeSystem, `tests/richmd_broker` in
+  DistImGuiRichMd); this editor's tests run in-process.
 - One fake IO state is shared by all editors. Two visible editors in the same host frame would both
   consume the same queued text characters; a single focused editor per frame is supported.
 - `PlatformImeData` written by the upstream code is captured in the shim's fake context and not
@@ -84,4 +84,4 @@ services version 4 that already existed (input snapshot `io_get_state`, clipboar
   menus, autocomplete providers, transaction callbacks, language registration) are not exposed;
   `GetChangeCount` replaces the change callback.
 - The plugin compiles against the host's installed Dear ImGui headers; the host and plugin must use
-  the same Dear ImGui version (the private headers are not vendored).
+  the same Dear ImGui version.
