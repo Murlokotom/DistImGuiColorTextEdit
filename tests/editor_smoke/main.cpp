@@ -144,7 +144,7 @@ int main(int argc, char** argv)
     std::string parse_error;
     CHECK(distimgui::manifest::parse(manifest_text, document, &parse_error), parse_error.c_str());
     CHECK(document.module_id == "colortextedit", "manifest module id");
-    CHECK(document.services_min == 4 && document.services_max == 4, "manifest service range");
+    CHECK(document.services_min == 5 && document.services_max == 5, "manifest service range");
     CHECK(document.find("colortextedit", "ShowEditor") != nullptr, "manifest lists ShowEditor");
     CHECK(document.find("colortextedit", "SetText") != nullptr, "manifest lists SetText");
     CHECK(document.find("colortextedit", "GetText") != nullptr, "manifest lists GetText");

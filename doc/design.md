@@ -1,4 +1,4 @@
-﻿# Design of DistImGuiColorTextEdit
+# Design of DistImGuiColorTextEdit
 
 ## Goal
 
@@ -9,98 +9,79 @@ an API made of free functions that look like Dear ImGui calls (`ImGuiColorTextEd
 The first question was whether an isolated plugin can host a widget whose implementation is built on
 Dear ImGui internals. The upstream `TextEditor.cpp` includes `imgui.h` and `imgui_internal.h`, touches
 `ImGuiWindow` fields (`InnerRect`, `ScrollbarY`, `DC.NavLayersActiveMaskNext`, `Viewport->ID`), uses
-child windows, popups, tooltips, keyboard/mouse state, the font atlas and `ImDrawList`. An isolated
-plugin has no access to the host's Dear ImGui instance or symbols.
+child windows, popups, tooltips, keyboard/mouse state, fonts and `ImDrawList`. An isolated plugin has
+no access to the host's Dear ImGui symbols, so the tunnel was extended instead of embedding a copy
+of Dear ImGui in the plugin.
 
-## Chosen architecture: a private Dear ImGui inside the plugin
+## Chosen architecture: the UI tunnel
 
-The plugin compiles a **private, hidden copy of Dear ImGui** (the same pinned docking 1.93.1 tree
-distimgui uses) together with the unmodified `TextEditor.cpp`. Two separate copies of Dear ImGui
-exist in memory: the host's context and the plugin's context. They never share a pointer, a draw
-list or an allocation; they meet only in the plugin's C ABI.
+No Dear ImGui source is compiled or linked into the plugin. `TextEditor.cpp` is compiled unmodified
+against the host's Dear ImGui **headers** for types, enums and flags (from the installed distimgui
+package). `src/imgui_tunnel_shim.cpp` defines the `ImGui::` functions, global `GImGui` context
+pointer and `ImDrawList` / `ImFont` methods that `TextEditor.cpp` references (the list is exactly
+what the linker asks for with `-Wl,--no-undefined`), and implements each one by calling
+`distimgui_host_services::ui` — the UI tunnel of host services version 5 declared in
+`include/host/distimgui_ui_tunnel.h`.
 
-Each editor handle owns:
+The tunnel runs every operation on the host's own Dear ImGui context and current window, inside the
+host frame:
 
-- a private `ImGuiContext` and font atlas (`TextEditor` is created while this context is current);
-- input state tracking (last key/button/mouse state) to feed private Dear ImGui only with changes;
-- a `changes` counter incremented by `TextEditor::SetChangeCallback`.
+- child windows, popups, tooltips, disabled blocks, buttons, `InputText`, `TextUnformatted`;
+- layout/window setup (`SameLine`, `SetNextItemWidth`, `SetNextWindow*`, scroll setters, cursor,
+  focus, mouse cursor, `BringWindowToDisplayFront`);
+- queries (content region, cursor, scroll, window rect, frame/text line heights, font size, time,
+  scrollbar rect, `CalcTextSize`, colors, style push/pop, ID push/pop);
+- input queries (`IsItem*`, `IsWindow*`, `IsMouse*`, `IsKey*`, `Shortcut`);
+- draw-list primitives (`AddRect*`, `AddLine`, `AddCircle*`, `AddTriangle`, `AddText`, glyphs,
+  `PushClipRect`/`PopClipRect`).
 
-`ShowEditor` is the bridge between the host frame and the private frame:
+Widgets read some Dear ImGui structures directly (`ImGuiIO` fields, `ImGuiStyle` fields,
+`ImFont::EllipsisChar`, `ImGuiWindow::InnerRect`/`ScrollbarY`/`ParentWindow`, `ImGuiContext::
+NavCursorVisible`/`PlatformImeData`). The shim keeps raw storage for these structures (constructed by
+nothing: no Dear ImGui code is linked) and fills the fields from `ui->get_frame_state` at the start of
+`ShowEditor` and after every host window transition (child, popup, tooltip): style, font metrics,
+window inner rect, scrollbars, viewport id, clip rect, queued UTF-8 text converted into
+`io.InputQueueCharacters`. `ImDrawList` is a local object whose methods call the tunnel primitives
+and whose `_ClipRectStack` mirrors `PushClipRect`/`PopClipRect` and the host's clip rect. At the end
+`io.WantCaptureMouse` is copied back to the host with `ui->set_want_capture_mouse`.
 
-1. **Input snapshot.** `host->io_get_state` fills `distimgui_input_state` from the host's current
-   Dear ImGui IO: focus, display size and framebuffer scale, delta time, time, mouse position and
-   buttons, wheel, `key_down[256]` for `ImGuiKey_NamedKey_BEGIN..`, and the UTF-8 text queued this
-   frame (`InputQueueCharacters`). The plugin feeds the private IO with `AddMousePosEvent`,
-   `AddMouseButtonEvent`, `AddMouseWheelEvent`, `AddKeyEvent`, `AddFocusEvent` and
-   `AddInputCharactersUTF8`. Events are submitted only when the state changed: repeated mouse-position
-   events would trigger Dear ImGui's input trickling and defer typed text to the next frame.
-2. **Private frame.** `NewFrame`; a transparent full-screen host window is opened with
-   `NoDecoration | NoBackground | NoMove | NoSavedSettings | NoNav | NoFocusOnAppearing`; the cursor
-   is placed at the host's `get_cursor_screen_pos`; `TextEditor::Render(title, size, child_flags,
-   window_flags)` runs; the window ends and the private frame is rendered.
-3. **Textures.** Every `ImTextureData` request (font atlas create/update/destroy) is forwarded to the
-   host's texture services. The host texture id is stored in the private `ImTextureData::TexID`, so
-   the private draw commands carry the host id.
-4. **Mesh submission.** For each private `ImDrawList` command the plugin computes the vertex span
-   (`max index + 1`) and calls `host->draw_mesh(verts, vertex_count, indices32, index_count,
-   texture, clip_rect)`. The host appends the triangles to its current window draw list with the
-   referenced texture and clip rectangle. Positions are already in host screen coordinates because
-   the host's cursor position was used as the private window position.
-5. **Result.** `ShowEditor` returns the document-changed flag from `TextEditor::Render`.
+Clipboard: `ImGui::GetClipboardText`/`SetClipboardText` use the host services v4 clipboard functions
+(`io_get_clipboard`/`io_set_clipboard`).
 
-Clipboard: the private `ImGuiPlatformIO` clipboard callbacks call `io_get_clipboard` and
-`io_set_clipboard`, so `Copy`, `Cut` and `Paste` exchange text with the host clipboard.
+## Plugin side
 
-Destroying an editor releases the remaining host textures (font atlas), deletes the `TextEditor`,
-destroys the private context and deletes the instance. On plugin shutdown all remaining editors are
-destroyed. The plugin exports only `distimgui_plugin_export_v1`; the private Dear ImGui symbols are
-not exported (`-Wl,--exclude-libs,ALL`, hidden visibility, static libstdc++/libgcc).
+`src/plugin.cpp` keeps the same tunnel table as before (module `colortextedit`, integer editor
+handles, typed arguments by value, `BUF` output buffers). An `EditorInstance` holds only a
+`TextEditor*` and a change counter; `ShowEditor` calls `ImGuiTunnel_BeginFrame()`,
+`TextEditor::Render()` and `ImGuiTunnel_EndFrame()`. All classes, containers and allocations stay
+inside the plugin; the host sees primitives and copies output strings into its own buffers.
 
-## Host services version 4
+`include/distimgui_colortextedit/colortextedit.hpp` is the host-side ImGui-like API (C++17,
+header-only): lifecycle, `ShowEditor`, `SetFocus`, text, language, palette, configuration, editing,
+markers, squiggles and `GetChangeCount`. It builds one tunnel call per function.
 
-The private Dear ImGui needs two capabilities that host services v3 did not offer. They were added
-to distimgui as version 4 (append-only fields at the end of `distimgui_host_services`):
+## Host services version 5
 
-| Service | Purpose |
-|---|---|
-| `io_get_state` | snapshot of input/display/time for a plugin that runs its own UI logic |
-| `io_get_clipboard`, `io_set_clipboard` | text clipboard exchange |
-| `draw_mesh` | append a triangle mesh with a host texture and clip rect to the current host draw list |
-
-A plugin built against v4 is refused by a v3 host (`services_min = 4`). An older plugin (for
-example services 2..3) still loads into a v4 host: the table is append-only, so the loader checks
-`host_version >= services_min` and no longer rejects a newer host against an older `services_max`.
-
-## API mapping
-
-`include/distimgui_colortextedit/colortextedit.hpp` is header-only and C++17. Every function builds
-one distimgui tunnel call on module `colortextedit` with positional arguments (ints, strings, vec2,
-float, `BUF` output buffers). It hides all upstream types: `TextEditor`, `Palette`, `Language`,
-`DocPos`, `Document`, `Cursor`, `Transaction`, callbacks. Canvases:
-
-- lifecycle: `CreateEditor`, `DestroyEditor`;
-- display: `ShowEditor`, `SetFocus`;
-- text: `SetText`, `GetText`, `IsEmpty`, `GetLineCount`, `GetLineText`, `GetSectionText`;
-- language: `GetLanguageNames`, `SetLanguage`, `SetLanguageByExtension`, `GetLanguageName`;
-- palette: `GetPaletteColorCount`, `SetDarkPalette`, `SetLightPalette`, `SetPaletteColor`,
-  `GetPaletteColor`;
-- configuration: tab size, insert spaces, line spacing, word wrap, read-only, carets, auto-indent,
-  whitespace, line numbers, minimap, current line highlight, matching brackets, code block lines,
-  paired glyphs, folding, overwrite, smooth scrolling;
-- editing: undo/redo/cut/copy/paste/select all/clear cursors, cursor position, scroll to line,
-  markers, squiggles, change counter.
-
-String outputs go into a host-owned buffer; `ReadString` retries once with a heap buffer sized from
-the returned length. Integer arguments passed to a tunnel call are stored in a vector that outlives
-`exec()`, because tunnel arguments are pointers to caller storage.
+The UI tunnel was added in distimgui as services version 5: `distimgui_host_services` gained one
+appended pointer, `const distimgui_ui_tunnel* ui`, whose table and frame-state struct live in
+`include/host/distimgui_ui_tunnel.h`. The loader treats the services table as append-only, so older
+plugins (v2..v4) still load into a v5 host; this plugin declares services 5..5 and is refused by
+older hosts with a clear reason (verified in `editor_smoke`). The table is also appended to the host
+services version 4 that already existed (input snapshot `io_get_state`, clipboard, `draw_mesh`).
 
 ## Limits and future work
 
+- The UI tunnel passes a few plugin pointers into host calls (`InputText` buffer and its resize
+  callback, `calc_text_size` text pointers); these are valid for the call and require the plugin and
+  the host to share an address space, which is true for an in-process isolated plugin. The broker
+  process (E-1..E-3) has no UI tunnel yet; running the editor across the broker would need a
+  serialized form of these calls.
+- One fake IO state is shared by all editors. Two visible editors in the same host frame would both
+  consume the same queued text characters; a single focused editor per frame is supported.
+- `PlatformImeData` written by the upstream code is captured in the shim's fake context and not
+  forwarded to the host IME yet.
 - Callbacks that expose editor internals (custom caret/line-number renderers, decorators, context
   menus, autocomplete providers, transaction callbacks, language registration) are not exposed;
   `GetChangeCount` replaces the change callback.
-- One Dear ImGui context and one font atlas per editor; many editors mean many atlases.
-- The plugin requires host services v4 and an in-process host. The broker shim (process isolation)
-  has no `io_get_state`/`draw_mesh` yet; running the editor across the broker would need INTERACT
-  round trips for the input snapshot and a mesh transport, which is a candidate for a later stage.
-- The private Dear ImGui version is pinned to the distimgui pin; keep both in step.
+- The plugin compiles against the host's installed Dear ImGui headers; the host and plugin must use
+  the same Dear ImGui version (the private headers are not vendored).

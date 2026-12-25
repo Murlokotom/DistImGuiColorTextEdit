@@ -15,44 +15,48 @@ string buffer.
 
 `ImGuiColorTextEdit` is not a self-contained widget: it draws through a full Dear ImGui context
 (child windows, popups, draw list, fonts, keyboard state). An isolated plugin may not link the host's
-Dear ImGui, so the plugin compiles **its own private, hidden copy of Dear ImGui** (same pinned
-version as distimgui) and the unmodified `TextEditor.cpp` into the plugin shared library. Each
-editor owns a private `ImGuiContext` and font atlas. When the host calls `ShowEditor`, the plugin:
+Dear ImGui, so the plugin extends **the tunnel instead of embedding Dear ImGui**:
 
-1. takes a snapshot of the host's input and display state through host services v4 (`io_get_state`):
-   mouse, buttons, wheel, keys, text, focus, time, display size and scale;
-2. runs its private ImGui frame, placing the editor at the host's cursor position and size;
-3. uploads or updates the private font atlas through the host's texture services (`texture_create`,
-   `texture_update`, `texture_destroy`);
-4. appends the resulting draw lists to the host's current window as triangle meshes through
-   `draw_mesh` (with the host texture and clip rectangle per command);
-5. returns whether the document changed.
+- upstream `TextEditor.cpp` is compiled unmodified against the host's Dear ImGui **headers** for
+  types, enums and flags only (`src/CMakeLists.txt`); no Dear ImGui `.cpp` file is compiled into or
+  linked into the plugin;
+- `src/imgui_tunnel_shim.cpp` defines the `ImGui::` functions and `ImDrawList` methods that
+  `TextEditor.cpp` references (child windows, popups, tooltips, buttons, `InputText`, layout,
+  keyboard/mouse queries, style/color helpers, draw primitives, clipboard) and forwards every one of
+  them to the host through the **UI tunnel** (`distimgui_ui_tunnel`, host services version 5);
+- the host executes those calls on its own Dear ImGui context and current window inside its frame, so
+  the editor draws directly into the host's draw list with the host's font, layout, input and
+  clipping. Nothing is rendered in a second ImGui instance and no host pointer is kept.
 
-Clipboard operations go through `io_get_clipboard` / `io_set_clipboard`. Nothing allocated by the
-plugin is freed by the host and vice versa; the plugin links its C++ runtime statically (the same
-`libwinpthread` dependency as distimgui's own isolated plugins) and exports only
-`distimgui_plugin_export_v1`.
+`ShowEditor` therefore only runs `TextEditor::Render()` inside the host window. Before the call the
+shim snapshots the host frame state (`get_frame_state`: `ImGuiIO` fields, `ImGuiStyle` values, font
+metrics, current window `InnerRect`/scrollbars, viewport, clip rect and the queued UTF-8 text that
+`TextEditor` reads from `io.InputQueueCharacters`); after every host window transition
+(`BeginChild`/`EndChild`, popups, tooltips) it refreshes the fake window and clip stack; at the end it
+copies `io.WantCaptureMouse` back to the host. Clipboard goes through the host services
+`io_get_clipboard`/`io_set_clipboard`.
 
-The plugin is an isolated plugin in the distimgui sense: its import table contains no `imgui`,
-`dist_imgui` or host executable dependency (`editor_no_host_imports` checks this). It currently
-needs **distimgui host services version 4**; a host with an older table is refused with a reason.
+Nothing allocated by the plugin is freed by the host and vice versa; the plugin links its C++ runtime
+statically (the same `libwinpthread` dependency as distimgui's own isolated plugins) and exports only
+`distimgui_plugin_export_v1`. It currently needs **distimgui host services version 5** (UI tunnel);
+a host with an older table is refused with a reason.
 
 ## Layout
 
 ```
 include/distimgui_colortextedit/colortextedit.hpp   host-side ImGui-like API (header-only)
-src/plugin.cpp                                      plugin export, tunnel adapters, private ImGui frame
+src/plugin.cpp                                      plugin export and tunnel adapters
 third_party/ImGuiColorTextEdit/                     unmodified upstream sources
 tests/editor_smoke/                                 host test: render, text, language, palette, input, undo
 examples/editor_demo/                               interactive GLFW + OpenGL 3 demo
-cmake/VendorImgui.cmake                             pinned private Dear ImGui download
+src/imgui_tunnel_shim.cpp/.h                        ImGui:: adapter over the host UI tunnel
 tools/check_isolated.py                             import/dependency check for the plugin binary
 ```
 
 ## Building
 
 Requirements: the same toolchain as distimgui (Windows MinGW-w64 UCRT64 GCC 16+ / Clang 23+, CMake
-4.5+, Ninja) and an installed distimgui with host services v4.
+4.5+, Ninja) and an installed distimgui with host services v5 and its Dear ImGui headers.
 
 ```bash
 # in the distimgui checkout
@@ -64,11 +68,6 @@ cmake -S . -B build -G Ninja -DDistImgui_DIR=/path/to/distimgui/lib/cmake/DistIm
 cmake --build build
 ctest --test-dir build --output-on-failure
 ```
-
-The private Dear ImGui sources are downloaded once into `build/_vendor/imgui` (pinned URL and
-sha256 in `cmake/VendorImgui.cmake`). If `DISTIMGUI_VENDOR_CACHE` is set and already holds the
-matching `imgui/src/imgui-144727fa...` tree, it is reused; `-DDISTIMGUICT_IMGUI_SOURCE_DIR=<dir>`
-points at an existing checkout directly.
 
 The demo is `build/examples/editor_demo.exe`; pass the plugin DLL path when it is not in the current
 directory:
@@ -112,14 +111,17 @@ language registration) are not exposed in this version.
 
 | Test | What it proves |
 |---|---|
-| `editor_smoke` | the plugin is refused on host services v3 and loads on v4; the editor renders through `draw_mesh` (hash `3891cd14`, 796 vertices, 2 host textures); text, line and section round-trips; language selection and palette; typing characters and pressing Enter reach the document; frames stay stable; undo; two independent editors; shutdown leaves the host running |
+| `editor_smoke` | the plugin is refused on host services v3 and loads on v5; the editor renders into the host's draw list through the UI tunnel (hash `d76e3c31`, 466 vertices, host font atlas); text, line and section round-trips; language selection and palette; typing characters and pressing Enter reach the document; frames stay stable; undo; two independent editors; shutdown leaves the host running |
 | `editor_no_host_imports` | the plugin binary depends on no `imgui`, `dist_imgui` or host library |
 
 ## Updating upstream
 
 Replace `third_party/ImGuiColorTextEdit` with a newer checkout, keep the files byte-identical, and
-update the commit in `third_party/VENDOR-ImGuiColorTextEdit.md` and the private Dear ImGui pin in
-`cmake/VendorImgui.cmake` together with distimgui's `cmake/vendor_pins.cmake`.
+update the commit in `third_party/VENDOR-ImGuiColorTextEdit.md`. If the new upstream revision calls
+additional Dear ImGui functions, add them to `src/imgui_tunnel_shim.cpp` and to the UI tunnel in
+distimgui (`include/host/distimgui_ui_tunnel.h`, `src/host_services/ui_tunnel.cpp`): the linker
+(`-Wl,--no-undefined`) reports exactly which symbols are missing. The host's Dear ImGui version must
+match the headers the plugin compiles against.
 
 ## License
 

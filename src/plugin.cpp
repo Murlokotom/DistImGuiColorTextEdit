@@ -10,15 +10,17 @@
 // editor instance lives inside the plugin behind an integer handle.
 
 #include "imgui.h"
+#include "imgui.h"  // types, enums and flags only; no Dear ImGui source is compiled into the plugin
 #include "imgui_internal.h"
+#include "imgui_tunnel_shim.h"
 
 #include "TextEditor.h"
 #include "host/distimgui_host.h"
 #include "host/distimgui_plugin.h"
+#include "host/distimgui_ui_tunnel.h"
 #include "sdk/distimgui_sdk.hpp"
 #include "tunnel/distimgui_tunnel.h"
 
-#include <cstddef>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
@@ -29,19 +31,11 @@
 namespace
 {
 const distimgui_host_services* g_host = nullptr;
-std::string g_clipboard;
 
 struct EditorInstance
 {
-    ImGuiContext* context = nullptr;
     TextEditor* editor = nullptr;
     int32_t changes = 0;
-    int32_t last_keys[DISTIMGUI_INPUT_KEY_COUNT] = {};
-    int32_t last_focused = -1;
-    int32_t last_has_mouse = -1;
-    float last_mouse_x = 0.0f;
-    float last_mouse_y = 0.0f;
-    int32_t last_buttons[3] = {-1, -1, -1};
 };
 
 struct PluginState
@@ -52,46 +46,11 @@ struct PluginState
 
 PluginState* g_state = nullptr;
 
-/* ------------------------------------------------------------------ clipboard callbacks */
-
-const char* ClipboardGet(ImGuiContext* /*ctx*/)
-{
-    if (g_host == nullptr || g_host->io_get_clipboard == nullptr)
-    {
-        return "";
-    }
-    const uint32_t length = g_host->io_get_clipboard(g_host->user, nullptr, 0);
-    g_clipboard.resize(static_cast<std::size_t>(length) + 1u);
-    if (length != 0u)
-    {
-        g_host->io_get_clipboard(g_host->user, &g_clipboard[0], length + 1u);
-    }
-    g_clipboard.resize(static_cast<std::size_t>(length));
-    return g_clipboard.c_str();
-}
-
-void ClipboardSet(ImGuiContext* /*ctx*/, const char* text)
-{
-    if (g_host != nullptr && g_host->io_set_clipboard != nullptr)
-    {
-        g_host->io_set_clipboard(g_host->user, text != nullptr ? text : "");
-    }
-}
-
 /* ------------------------------------------------------------------ editor instances */
 
 EditorInstance* MakeInstance()
 {
     EditorInstance* instance = new EditorInstance();
-    instance->context = ImGui::CreateContext();
-    ImGuiIO& io = ImGui::GetIO();
-    io.IniFilename = nullptr;
-    io.LogFilename = nullptr;
-    io.BackendFlags |= ImGuiBackendFlags_RendererHasTextures;
-    ImGuiPlatformIO& platform_io = ImGui::GetPlatformIO();
-    platform_io.Platform_GetClipboardTextFn = &ClipboardGet;
-    platform_io.Platform_SetClipboardTextFn = &ClipboardSet;
-    io.Fonts->AddFontDefault();
     instance->editor = new TextEditor();
     instance->editor->SetChangeCallback(
         [instance]()
@@ -107,27 +66,8 @@ void DestroyInstance(EditorInstance* instance)
     {
         return;
     }
-    if (instance->context != nullptr)
-    {
-        ImGui::SetCurrentContext(instance->context);
-        if (g_host != nullptr && g_host->texture_destroy != nullptr)
-        {
-            // Release every host texture the private context still owns (the font atlas).
-            for (ImTextureData* tex : ImGui::GetPlatformIO().Textures)
-            {
-                if (tex != nullptr && tex->Status != ImTextureStatus_Destroyed && tex->TexID != ImTextureID_Invalid)
-                {
-                    g_host->texture_destroy(g_host->user, static_cast<distimgui_texture_id>(tex->TexID));
-                    tex->SetTexID(ImTextureID_Invalid);
-                    tex->SetStatus(ImTextureStatus_Destroyed);
-                }
-            }
-        }
-        delete instance->editor;
-        instance->editor = nullptr;
-        ImGui::DestroyContext(instance->context);
-        instance->context = nullptr;
-    }
+    delete instance->editor;
+    instance->editor = nullptr;
     delete instance;
 }
 
@@ -156,230 +96,27 @@ int32_t ToHandle(EditorInstance* instance)
     return 0;
 }
 
-/* ------------------------------------------------------------------ textures and drawing */
-
-void SyncTextures(EditorInstance* instance)
-{
-    (void)instance;
-    const distimgui_host_services* host = g_host;
-    ImGuiPlatformIO& platform_io = ImGui::GetPlatformIO();
-    for (ImTextureData* tex : platform_io.Textures)
-    {
-        if (tex == nullptr)
-        {
-            continue;
-        }
-        if (tex->Status == ImTextureStatus_WantCreate)
-        {
-            distimgui_texture_desc desc = {};
-            desc.struct_size = sizeof(desc);
-            desc.width = static_cast<uint32_t>(tex->Width);
-            desc.height = static_cast<uint32_t>(tex->Height);
-            desc.format = tex->Format == ImTextureFormat_Alpha8 ? DISTIMGUI_TEXTURE_ALPHA8 : DISTIMGUI_TEXTURE_RGBA32;
-            desc.pixels = tex->Pixels;
-            desc.pixels_size = static_cast<uint32_t>(tex->GetSizeInBytes());
-            distimgui_texture_id id = 0;
-            if (host->texture_create(host->user, &desc, &id) == 0 && id != 0)
-            {
-                tex->SetTexID(static_cast<ImTextureID>(id));
-                tex->SetStatus(ImTextureStatus_OK);
-            }
-        }
-        else if (tex->Status == ImTextureStatus_WantUpdates)
-        {
-            if (tex->TexID != ImTextureID_Invalid)
-            {
-                host->texture_update(
-                    host->user, static_cast<distimgui_texture_id>(tex->TexID), tex->Pixels, static_cast<uint32_t>(tex->GetSizeInBytes()));
-            }
-            tex->SetStatus(ImTextureStatus_OK);
-        }
-        else if (tex->Status == ImTextureStatus_WantDestroy)
-        {
-            if (tex->TexID != ImTextureID_Invalid)
-            {
-                host->texture_destroy(host->user, static_cast<distimgui_texture_id>(tex->TexID));
-                tex->SetTexID(ImTextureID_Invalid);
-            }
-            tex->SetStatus(ImTextureStatus_Destroyed);
-        }
-    }
-}
-
-void SubmitDrawData(EditorInstance* instance)
-{
-    (void)instance;
-    ImDrawData* draw_data = ImGui::GetDrawData();
-    if (draw_data == nullptr || !draw_data->Valid)
-    {
-        return;
-    }
-    static_assert(sizeof(ImDrawVert) == sizeof(distimgui_mesh_vertex), "mesh vertex layout must match ImDrawVert");
-    static_assert(offsetof(ImDrawVert, pos) == offsetof(distimgui_mesh_vertex, pos), "mesh vertex pos offset");
-    static_assert(offsetof(ImDrawVert, uv) == offsetof(distimgui_mesh_vertex, uv), "mesh vertex uv offset");
-    static_assert(offsetof(ImDrawVert, col) == offsetof(distimgui_mesh_vertex, color), "mesh vertex colour offset");
-    static_assert(sizeof(ImDrawIdx) == 2, "the editor submits 16-bit indices");
-
-    std::vector<uint32_t> indices;
-    const distimgui_host_services* host = g_host;
-    for (int list_index = 0; list_index < draw_data->CmdLists.Size; list_index++)
-    {
-        ImDrawList* list = draw_data->CmdLists[list_index];
-        if (list == nullptr)
-        {
-            continue;
-        }
-        for (int cmd_index = 0; cmd_index < list->CmdBuffer.Size; cmd_index++)
-        {
-            const ImDrawCmd& cmd = list->CmdBuffer[cmd_index];
-            if (cmd.UserCallback != nullptr || cmd.ElemCount == 0)
-            {
-                continue;
-            }
-            const ImDrawIdx* idx = list->IdxBuffer.Data + cmd.IdxOffset;
-            indices.resize(cmd.ElemCount);
-            uint32_t max_index = 0;
-            for (unsigned int i = 0; i < cmd.ElemCount; i++)
-            {
-                indices[i] = static_cast<uint32_t>(idx[i]);
-                if (indices[i] > max_index)
-                {
-                    max_index = indices[i];
-                }
-            }
-            const uint32_t vertex_count = max_index + 1u;
-            const distimgui_mesh_vertex* verts = reinterpret_cast<const distimgui_mesh_vertex*>(list->VtxBuffer.Data + cmd.VtxOffset);
-            const float clip[4] = {cmd.ClipRect.x, cmd.ClipRect.y, cmd.ClipRect.z, cmd.ClipRect.w};
-            const distimgui_texture_id texture = static_cast<distimgui_texture_id>(cmd.GetTexID());
-            host->draw_mesh(host->user, verts, vertex_count, indices.data(), cmd.ElemCount, texture, clip);
-        }
-    }
-}
-
 /* ------------------------------------------------------------------ rendering one editor */
 
+// Runs the unmodified upstream TextEditor::Render() on the host's current Dear ImGui window. Every
+// ImGui call it makes is implemented by imgui_tunnel_shim.cpp and forwarded to the host through the
+// UI tunnel; nothing is rendered into a private copy of Dear ImGui.
 int32_t
 RenderEditor(EditorInstance* instance, const char* title, float width, float height, int32_t child_flags, int32_t window_flags, int32_t* changed_out)
 {
-    const distimgui_host_services* host = g_host;
-    ImGui::SetCurrentContext(instance->context);
-
-    distimgui_input_state in;
-    std::memset(&in, 0, sizeof(in));
-    in.struct_size = sizeof(in);
-    host->io_get_state(host->user, &in);
-
-    ImGuiIO& io = ImGui::GetIO();
-    io.DisplaySize = ImVec2(in.display_size[0] > 0.0f ? in.display_size[0] : 1280.0f, in.display_size[1] > 0.0f ? in.display_size[1] : 720.0f);
-    io.DisplayFramebufferScale =
-        ImVec2(in.framebuffer_scale[0] > 0.0f ? in.framebuffer_scale[0] : 1.0f, in.framebuffer_scale[1] > 0.0f ? in.framebuffer_scale[1] : 1.0f);
-    io.DeltaTime = in.delta_time > 0.0f ? in.delta_time : 1.0f / 60.0f;
-    io.ConfigMacOSXBehaviors = in.config_macosx_behaviors != 0;
-
-    // Only submit events when the host's state changed: unsigned repeated mouse-position events
-    // would make Dear ImGui's input trickling defer keyboard text to the next frame.
-    if (in.has_mouse != instance->last_has_mouse ||
-        (in.has_mouse != 0 && (in.mouse_x != instance->last_mouse_x || in.mouse_y != instance->last_mouse_y)))
+    if (g_host == nullptr || instance == nullptr)
     {
-        instance->last_has_mouse = in.has_mouse;
-        instance->last_mouse_x = in.mouse_x;
-        instance->last_mouse_y = in.mouse_y;
-        if (in.has_mouse != 0)
-        {
-            io.AddMousePosEvent(in.mouse_x, in.mouse_y);
-        }
-        else
-        {
-            io.AddMousePosEvent(-FLT_MAX, -FLT_MAX);
-        }
+        return DISTIMGUI_CALL_UNKNOWN_FUNCTION;
     }
-    for (int button = 0; button < 3; button++)
-    {
-        if (in.mouse_down[button] != instance->last_buttons[button])
-        {
-            instance->last_buttons[button] = in.mouse_down[button];
-            io.AddMouseButtonEvent(button, in.mouse_down[button] != 0);
-        }
-    }
-    if (in.mouse_wheel != 0.0f || in.mouse_wheel_h != 0.0f)
-    {
-        io.AddMouseWheelEvent(in.mouse_wheel_h, in.mouse_wheel);
-    }
-    for (uint32_t i = 0; i < DISTIMGUI_INPUT_KEY_COUNT; i++)
-    {
-        if (in.key_down[i] == instance->last_keys[i])
-        {
-            continue;
-        }
-        instance->last_keys[i] = in.key_down[i];
-        const int key = static_cast<int>(DISTIMGUI_INPUT_KEY_BASE + i);
-        if (key >= ImGuiKey_NamedKey_BEGIN && key < ImGuiKey_NamedKey_END && !ImGui::IsAliasKey(static_cast<ImGuiKey>(key)))
-        {
-            io.AddKeyEvent(static_cast<ImGuiKey>(key), in.key_down[i] != 0);
-        }
-    }
-    if (in.focused != instance->last_focused)
-    {
-        io.AddFocusEvent(in.focused != 0);
-        instance->last_focused = in.focused;
-    }
-    if (in.text_length != 0u)
-    {
-        in.text[sizeof(in.text) - 1] = '\0';
-        io.AddInputCharactersUTF8(in.text);
-    }
-
-    ImGui::NewFrame();
-
-    float cursor_x = 0.0f;
-    float cursor_y = 0.0f;
-    host->get_cursor_screen_pos(host->user, &cursor_x, &cursor_y);
-    float editor_width = width;
-    float editor_height = height;
-    if (editor_width <= 0.0f || editor_height <= 0.0f)
-    {
-        float available_width = 0.0f;
-        float available_height = 0.0f;
-        host->get_content_region_avail(host->user, &available_width, &available_height);
-        if (editor_width <= 0.0f)
-        {
-            editor_width = available_width;
-        }
-        if (editor_height <= 0.0f)
-        {
-            editor_height = available_height;
-        }
-    }
-
-    ImGui::SetNextWindowPos(ImVec2(0.0f, 0.0f), ImGuiCond_Always);
-    ImGui::SetNextWindowSize(io.DisplaySize, ImGuiCond_Always);
-    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0.0f, 0.0f));
-    ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 0.0f);
-    ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 0.0f);
-    ImGui::PushStyleColor(ImGuiCol_WindowBg, ImVec4(0.0f, 0.0f, 0.0f, 0.0f));
-    const ImGuiWindowFlags host_flags = ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoBackground | ImGuiWindowFlags_NoMove |
-                                        ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoBringToFrontOnFocus | ImGuiWindowFlags_NoNav |
-                                        ImGuiWindowFlags_NoFocusOnAppearing | ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse;
-    const bool host_open = ImGui::Begin("##distimgui_colortextedit_host", nullptr, host_flags);
-    bool changed = false;
-    if (host_open)
-    {
-        ImGui::SetCursorScreenPos(ImVec2(cursor_x, cursor_y));
-        changed = instance->editor->Render(
-            title, ImVec2(editor_width, editor_height), static_cast<ImGuiChildFlags>(child_flags), static_cast<ImGuiWindowFlags>(window_flags));
-    }
-    ImGui::End();
-    ImGui::PopStyleColor();
-    ImGui::PopStyleVar(3);
-    ImGui::Render();
-
-    SyncTextures(instance);
-    SubmitDrawData(instance);
+    ImGuiTunnel_BeginFrame();
+    const bool changed = instance->editor->Render(
+        title, ImVec2(width, height), static_cast<ImGuiChildFlags>(child_flags), static_cast<ImGuiWindowFlags>(window_flags));
+    ImGuiTunnel_EndFrame();
     if (changed_out != nullptr)
     {
         *changed_out = changed ? 1 : 0;
     }
-    return 0;
+    return DISTIMGUI_CALL_OK;
 }
 
 /* ------------------------------------------------------------------ tunnel argument helpers */
@@ -598,7 +335,6 @@ int32_t AdaptSetFocus(distimgui_arg* args, uint32_t count, int32_t* /*result*/)
     {
         return code;
     }
-    ImGui::SetCurrentContext(instance->context);
     instance->editor->SetFocus();
     return DISTIMGUI_CALL_OK;
 }
@@ -622,7 +358,6 @@ int32_t AdaptSetText(distimgui_arg* args, uint32_t count, int32_t* /*result*/)
     {
         return DISTIMGUI_CALL_UNKNOWN_FUNCTION;
     }
-    ImGui::SetCurrentContext(instance->context);
     instance->editor->SetText(std::string_view(text));
     instance->changes++;
     return DISTIMGUI_CALL_OK;
@@ -646,7 +381,6 @@ int32_t AdaptGetText(distimgui_arg* args, uint32_t count, int32_t* result)
     {
         return DISTIMGUI_CALL_UNKNOWN_FUNCTION;
     }
-    ImGui::SetCurrentContext(instance->context);
     WriteString(instance->editor->GetText(), &args[1], result);
     return DISTIMGUI_CALL_OK;
 }
@@ -787,7 +521,6 @@ int32_t AdaptSetLanguage(distimgui_arg* args, uint32_t count, int32_t* result)
     {
         return DISTIMGUI_CALL_UNKNOWN_FUNCTION;
     }
-    ImGui::SetCurrentContext(instance->context);
     const TextEditor::Language* language = name[0] != '\0' ? TextEditor::LookupLanguage(name) : nullptr;
     if (name[0] != '\0' && language == nullptr)
     {
@@ -822,7 +555,6 @@ int32_t AdaptSetLanguageByExtension(distimgui_arg* args, uint32_t count, int32_t
     {
         return DISTIMGUI_CALL_UNKNOWN_FUNCTION;
     }
-    ImGui::SetCurrentContext(instance->context);
     const TextEditor::Language* language = TextEditor::LookupLanguageByExtension(extension);
     if (language == nullptr)
     {
@@ -885,7 +617,6 @@ int32_t AdaptSetDarkPalette(distimgui_arg* args, uint32_t count, int32_t* /*resu
     {
         return code;
     }
-    ImGui::SetCurrentContext(instance->context);
     instance->editor->SetPalette(TextEditor::GetDarkPalette());
     return DISTIMGUI_CALL_OK;
 }
@@ -898,7 +629,6 @@ int32_t AdaptSetLightPalette(distimgui_arg* args, uint32_t count, int32_t* /*res
     {
         return code;
     }
-    ImGui::SetCurrentContext(instance->context);
     instance->editor->SetPalette(TextEditor::GetLightPalette());
     return DISTIMGUI_CALL_OK;
 }
@@ -963,7 +693,6 @@ int32_t AdaptGetPaletteColor(distimgui_arg* args, uint32_t count, int32_t* resul
         {                                                                         \
             return code;                                                          \
         }                                                                         \
-        ImGui::SetCurrentContext(instance->context);                              \
         instance->editor->Method(*value != 0);                                    \
         return DISTIMGUI_CALL_OK;                                                 \
     }
@@ -1129,7 +858,6 @@ int32_t AdaptCanRedo(distimgui_arg* args, uint32_t count, int32_t* result)
         {                                                                         \
             return code;                                                          \
         }                                                                         \
-        ImGui::SetCurrentContext(instance->context);                              \
         instance->editor->Method();                                               \
         return DISTIMGUI_CALL_OK;                                                 \
     }
@@ -1162,7 +890,6 @@ int32_t AdaptSetCursor(distimgui_arg* args, uint32_t count, int32_t* /*result*/)
     {
         return DISTIMGUI_CALL_UNKNOWN_FUNCTION;
     }
-    ImGui::SetCurrentContext(instance->context);
     instance->editor->SetCursor(
         TextEditor::DocPos(static_cast<std::size_t>(*line < 0 ? 0 : *line), static_cast<std::size_t>(*index < 0 ? 0 : *index)));
     return DISTIMGUI_CALL_OK;
@@ -1448,24 +1175,17 @@ int32_t PluginInit(const distimgui_host_services* host, void** out_state, const 
         }
         return DISTIMGUI_PLUGIN_ERROR;
     }
-    if (host->version < 4u || host->struct_size < sizeof(distimgui_host_services) || host->io_get_state == nullptr ||
-        host->io_get_clipboard == nullptr || host->io_set_clipboard == nullptr || host->draw_mesh == nullptr || host->texture_create == nullptr ||
-        host->texture_update == nullptr || host->texture_destroy == nullptr)
+    const distimgui_ui_tunnel* ui = host->ui;
+    if (host->version < 5u || host->struct_size < sizeof(distimgui_host_services) || ui == nullptr || ui->struct_size < sizeof(distimgui_ui_tunnel) ||
+        ui->version < DISTIMGUI_UI_TUNNEL_VERSION || ui->get_frame_state == nullptr || ui->set_want_capture_mouse == nullptr ||
+        ui->begin_child == nullptr || ui->end_child == nullptr || ui->input_text == nullptr || ui->draw_rect_filled == nullptr ||
+        ui->draw_line == nullptr || ui->draw_text == nullptr || ui->draw_glyph == nullptr || ui->calc_text_size == nullptr ||
+        ui->is_key_down == nullptr || ui->push_clip_rect == nullptr || ui->pop_clip_rect == nullptr || host->io_get_clipboard == nullptr ||
+        host->io_set_clipboard == nullptr)
     {
         if (out_reason != nullptr)
         {
-            *out_reason = "host services version 4 (input state, clipboard, mesh drawing) are required";
-        }
-        return DISTIMGUI_PLUGIN_UNSUPPORTED;
-    }
-    distimgui_render_caps caps = {};
-    caps.struct_size = sizeof(caps);
-    host->get_render_caps(host->user, &caps);
-    if ((caps.pixel_formats & DISTIMGUI_TEXTURE_RGBA32) == 0u)
-    {
-        if (out_reason != nullptr)
-        {
-            *out_reason = "RGBA32 textures are not supported by this host's renderer";
+            *out_reason = "host services version 5 (the UI tunnel for Dear ImGui widgets) are required";
         }
         return DISTIMGUI_PLUGIN_UNSUPPORTED;
     }
@@ -1474,10 +1194,12 @@ int32_t PluginInit(const distimgui_host_services* host, void** out_state, const 
     state->host = host;
     g_host = host;
     g_state = state;
+    ImGuiTunnel_SetHost(host);
     if (host->tunnel_register(host->user, "colortextedit", kEntries, static_cast<uint32_t>(sizeof(kEntries) / sizeof(kEntries[0]))) != 0)
     {
         g_state = nullptr;
         g_host = nullptr;
+        ImGuiTunnel_SetHost(nullptr);
         delete state;
         if (out_reason != nullptr)
         {
@@ -1504,7 +1226,7 @@ void PluginShutdown(void* state_ptr)
     delete state;
     g_state = nullptr;
     g_host = nullptr;
-    g_clipboard.clear();
+    ImGuiTunnel_SetHost(nullptr);
 }
 
 const char* PluginManifest()
@@ -1512,11 +1234,11 @@ const char* PluginManifest()
     static const std::string manifest = []()
     {
         distimgui::sdk::Manifest m("colortextedit", "ImGuiColorTextEdit isolated widget", "0.1.0", CompilerName());
-        m.services(4, 4)
+        m.services(5, 5)
             .capability("widgets", "true")
             .capability("text_editor", "true")
-            .requirement("texture_format", "RGBA32")
-            .requirement("host_services", "4")
+            .capability("ui_tunnel", "1")
+            .requirement("host_services", "5")
             .widget("colortextedit", "CreateEditor", "", 0, 0, "int", "Creates an editor inside the plugin; returns its handle (0 on failure)")
             .widget("colortextedit", "DestroyEditor", "int", 1, 1, "void", "Destroys an editor and releases its host textures")
             .widget("colortextedit",
@@ -1551,8 +1273,8 @@ const char* PluginManifest()
 const distimgui_plugin_export kExport = {
     sizeof(distimgui_plugin_export),
     DISTIMGUI_PLUGIN_ISOLATION_C_ABI,
-    4u,
-    4u,
+    5u,
+    5u,
     "colortextedit",
     "ImGuiColorTextEdit isolated widget",
     "0.1.0",
