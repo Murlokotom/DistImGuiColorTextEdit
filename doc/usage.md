@@ -162,6 +162,22 @@ distimgui_broker_call(broker, "colortextedit", "DestroyEditor", &set_args[0], 1)
 distimgui_broker_stop(broker);
 ```
 
+For hosts that work without the plugin header, distimgui also ships the header-only C++17/20 helper
+`sdk/distimgui_broker_client.hpp` (`distimgui::broker::Session` and `distimgui::broker::Call`),
+which builds the argument list and handles statuses without raw `distimgui_arg` arrays:
+
+```cpp
+#include "sdk/distimgui_broker_client.hpp"
+
+distimgui::broker::Session session = distimgui::broker::Session::start_widget(broker_exe, plugin_dll, &caps, &reason);
+int32_t editor = 0;
+auto create = session.call("colortextedit", "CreateEditor");
+if (create.exec() == 0)
+    editor = create.result();
+session.call("colortextedit", "SetText", editor, "int answer = 42;\n").exec();
+session.call("colortextedit", "DestroyEditor", editor).exec();
+```
+
 Note: broker CALL arguments are limited: `STR` arguments to 127 bytes, and `BUF` output arguments
 are not written back by the broker channel (so the string-returning functions `GetText`,
 `GetLineText`, `GetSectionText`, `GetLanguageNames`, `GetLanguageName` return empty strings over
