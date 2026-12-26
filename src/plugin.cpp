@@ -11,16 +11,21 @@
 // editor instance lives inside the plugin behind an integer handle.
 
 #include "imgui.h"
-#include "imgui.h"  // types, enums and flags only; no Dear ImGui source is compiled into the plugin
 #include "imgui_internal.h"
-#include "imgui_tunnel_shim.h"
 
 #include "TextEditor.h"
+#include "tunnel/distimgui_tunnel.h"
+
+#if defined(DISTIMGUICOLORTEXTEDIT_DIRECT)
+#define DISTIMGUICT_DIRECT 1
+#else
+#include "imgui_tunnel_shim.h"
+
 #include "host/distimgui_host.h"
 #include "host/distimgui_plugin.h"
 #include "host/distimgui_ui_tunnel.h"
 #include "sdk/distimgui_sdk.hpp"
-#include "tunnel/distimgui_tunnel.h"
+#endif
 
 #include <cstdint>
 #include <cstdio>
@@ -31,7 +36,9 @@
 
 namespace
 {
+#if !defined(DISTIMGUICT_DIRECT)
 const distimgui_host_services* g_host = nullptr;
+#endif
 
 struct EditorInstance
 {
@@ -41,7 +48,9 @@ struct EditorInstance
 
 struct PluginState
 {
+#if !defined(DISTIMGUICT_DIRECT)
     const distimgui_host_services* host = nullptr;
+#endif
     std::vector<EditorInstance*> editors;  // handle = index + 1
 };
 
@@ -105,6 +114,14 @@ int32_t ToHandle(EditorInstance* instance)
 int32_t
 RenderEditor(EditorInstance* instance, const char* title, float width, float height, int32_t child_flags, int32_t window_flags, int32_t* changed_out)
 {
+#if defined(DISTIMGUICT_DIRECT)
+    if (instance == nullptr)
+    {
+        return DISTIMGUI_CALL_UNKNOWN_FUNCTION;
+    }
+    const bool changed = instance->editor->Render(
+        title, ImVec2(width, height), static_cast<ImGuiChildFlags>(child_flags), static_cast<ImGuiWindowFlags>(window_flags));
+#else
     if (g_host == nullptr || instance == nullptr)
     {
         return DISTIMGUI_CALL_UNKNOWN_FUNCTION;
@@ -113,6 +130,7 @@ RenderEditor(EditorInstance* instance, const char* title, float width, float hei
     const bool changed = instance->editor->Render(
         title, ImVec2(width, height), static_cast<ImGuiChildFlags>(child_flags), static_cast<ImGuiWindowFlags>(window_flags));
     ImGuiTunnel_EndFrame();
+#endif
     if (changed_out != nullptr)
     {
         *changed_out = changed ? 1 : 0;
@@ -1149,6 +1167,28 @@ const distimgui_tunnel_entry kEntries[] = {
     {"GetChangeCount", 1u, 1u, 1u, kOneInt, &AdaptGetChangeCount},
 };
 
+#if defined(DISTIMGUICT_DIRECT)
+extern "C" int distimgui_ct_invoke(const char* function, distimgui_arg* args, std::uint32_t count, std::int32_t* result)
+{
+    if (function == nullptr)
+    {
+        return DISTIMGUI_CALL_UNKNOWN_FUNCTION;
+    }
+    if (g_state == nullptr)
+    {
+        g_state = new PluginState();
+    }
+    for (const distimgui_tunnel_entry& entry : kEntries)
+    {
+        if (entry.name != nullptr && std::strcmp(entry.name, function) == 0)
+        {
+            return entry.adapter(args, count, result);
+        }
+    }
+    return DISTIMGUI_CALL_UNKNOWN_FUNCTION;
+}
+}  // namespace
+#else
 /* ------------------------------------------------------------------ plugin lifecycle */
 
 const char* CompilerName()
@@ -1360,3 +1400,4 @@ extern "C" DISTIMGUI_PLUGIN_API const distimgui_plugin_export* distimgui_plugin_
 {
     return &kExport;
 }
+#endif  // DISTIMGUICT_DIRECT

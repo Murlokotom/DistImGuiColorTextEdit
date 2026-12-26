@@ -1,85 +1,97 @@
 # Using DistImGuiColorTextEdit
 
-`DistImGuiColorTextEdit` packages [goossens/ImGuiColorTextEdit](https://github.com/goossens/ImGuiColorTextEdit)
-as an isolated **distimgui** widget plugin. The host application does not include the editor's C++
-classes: it calls a set of free functions that look like Dear ImGui calls and receives only integer
-handles, plain values and `std::string`s. Every class, container and allocation stays inside the
-plugin DLL.
+`DistImGuiColorTextEdit` packages the widget library as a **distimgui** widget plugin. The host application does
+not include the upstream classes: it calls the free functions declared in `distimgui_colortextedit/colortextedit.hpp` and
+receives integer handles, plain values and `std::string`s.
+
+The same header and library sources build in three independent modes:
+
+| Mode | CMake target | Library | Header macro |
+|---|---|---|---|
+| Static | `DistImGuiColorTextEdit::plugin_static` | `libdistimgui_colortextedit_static.a` | `DISTIMGUICOLORTEXTEDIT_STATIC` |
+| Shared | `DistImGuiColorTextEdit::plugin_shared` | `libdistimgui_colortextedit_shared.dll` | `DISTIMGUICOLORTEXTEDIT_SHARED` |
+| Isolated | `DistImGuiColorTextEdit::plugin_iplugin` | `libdistimgui_colortextedit_iplugin.dll` | `DISTIMGUICOLORTEXTEDIT_IPLUGIN` |
+
+If no mode macro is defined the header defaults to `IPLUGIN` (calls are no-ops/default values when
+the plugin is not loaded). `STATIC`/`SHARED` require the linked library; their functions call the
+host Dear ImGui directly. `IPLUGIN` uses the C ABI, host services v5 and UI tunnel v4; its tunnel
+module is `colortextedit`.
 
 | Item | Value |
 |---|---|
-| Plugin binary (MinGW) | `libdistimgui_colortextedit_plugin.dll` |
-| Tunnel module name | `colortextedit` (`ImGuiColorTextEdit::Module()`) |
-| Host-side header | `include/distimgui_colortextedit/colortextedit.hpp` (C++17, header-only) |
-| Host services | version **5** with UI tunnel version **4** |
-| Upstream | `third_party/ImGuiColorTextEdit` (unmodified) |
-| Manifest | `distimgui_loader_plugin_manifest()`: module `colortextedit`, services 5..5, 70 widgets |
+| Public header | `distimgui_colortextedit/colortextedit.hpp` (C++17, header-only) |
+| Library names | `libdistimgui_colortextedit_static.a`, `libdistimgui_colortextedit_shared.dll`, `libdistimgui_colortextedit_iplugin.dll` |
+| Tunnel module name (IPLUGIN) | `colortextedit` |
+| Host services (IPLUGIN) | version **5** with UI tunnel version **4** |
+| Lifecycle | `Available()`, `Initialize()`, `Shutdown()` in every mode |
+| Manifest (IPLUGIN) | `distimgui_loader_plugin_manifest()`: module `colortextedit`, services 5..5, 70 widgets |
 
 ## 1. Interface in the host application (distimgui side)
 
 ### 1.1 Build and link
 
-The host is an ordinary distimgui application that also adds the plugin's `include/` directory:
+The host consumes the installed distimgui and plugin CMake packages:
 
 ```cmake
 find_package(DistImgui CONFIG REQUIRED)
+find_package(DistImGuiColorTextEdit CONFIG REQUIRED)
 
 add_executable(my_app main.cpp)
-target_include_directories(my_app PRIVATE path/to/DistImGuiColorTextEdit/include)
 target_link_libraries(my_app PRIVATE
-    DistImgui::imgui_core
-    DistImgui::imgui_widgets
-    DistImgui::imgui_fonts_stb
-    DistImgui::imgui_renderer_null        # or DistImgui::imgui_display_glfw_gl3, etc.
-    DistImgui::dist_imgui_loader
-    DistImgui::dist_imgui_host_services
-    DistImgui::dist_imgui_widget_tunnel
-    DistImgui::dist_imgui_abi)
+    DistImGuiColorTextEdit::plugin_static)   # or plugin_shared / plugin_iplugin
 ```
 
-The public header includes `imgui.h` because `ShowEditor` takes Dear ImGui types and flags
-(`ImVec2`, `ImGuiChildFlags`, `ImGuiWindowFlags`). The plugin itself compiles against the host's
-installed Dear ImGui headers (the same version the host links), for types and enums only.
+The plugin target propagates its mode macro and the required distimgui runtime/tool dependencies.
+In IPLUGIN mode the application additionally links the isolated-plugin host support
+(`DistImgui::dist_imgui_loader`, `DistImgui::dist_imgui_host_services`,
+`DistImgui::dist_imgui_widget_tunnel`, `DistImgui::dist_imgui_abi`), which is provided by the
+installed package when `IPLUGIN_SUPPORT=ON`.
 
-### 1.2 Loading the plugin
+The public header includes `imgui.h` because the API takes Dear ImGui types and flags.
 
-The plugin is loaded with the standard distimgui loader. `distimgui_loader_plugin_init()` passes the
-host services table; the plugin checks that it is version 5 with a UI tunnel (version 4) and
-registers its widget table under the module `colortextedit`.
+### 1.2 Initialising the plugin
+
+STATIC and SHARED need no loading and no host services:
+
+```cpp
+#include "distimgui_colortextedit/colortextedit.hpp"
+
+if (!ImGuiColorTextEdit::Available() || !ImGuiColorTextEdit::Initialize()) { /* cannot happen in direct modes */ }
+
+int editor = ImGuiColorTextEdit::CreateEditor();
+ImGuiColorTextEdit::SetText(editor, "int main() { return 0; }\n");
+// each frame, inside an open host window:
+ImGuiColorTextEdit::ShowEditor(editor, "source");
+ImGuiColorTextEdit::DestroyEditor(editor);
+
+ImGuiColorTextEdit::Shutdown();
+```
+
+`Available()` returns true and `Initialize()` returns true as no-ops in STATIC/SHARED. In IPLUGIN,
+`Available()` checks whether the module is loaded and `Initialize()` returns `Available()`; the
+plugin is loaded with the standard distimgui loader and receives the host services table (version
+5 with UI tunnel v4), registering its widget table under `colortextedit`:
 
 ```cpp
 #include "distimgui_colortextedit/colortextedit.hpp"
 
 #include "imgui.h"
-#include "dist/distimgui_renderer_null.h"
-#include "host/distimgui_host.h"
 #include "host/distimgui_host_services.h"
 #include "host/distimgui_plugin.h"
 #include "loader/distimgui_loader.h"
-#include "renderer/distimgui_renderer_caps.h"
 
-distimgui_plugin_handle* LoadEditorPlugin(const char* dll_path)
-{
-    distimgui_plugin_handle* plugin = distimgui_loader_plugin_open(dll_path);
-    if (plugin == nullptr)
-    {
-        std::fprintf(stderr, "cannot open %s: %s\n", dll_path, distimgui_loader_error());
-        return nullptr;
-    }
-    const char* reason = nullptr;
-    const int32_t code = distimgui_loader_plugin_init(plugin, distimgui_host_services_instance(), &reason);
-    if (code != DISTIMGUI_PLUGIN_OK)
-    {
-        std::fprintf(stderr, "plugin init failed: %s\n", reason != nullptr ? reason : "(no reason)");
-        distimgui_loader_plugin_close(plugin);
-        return nullptr;
-    }
-    return plugin;
+distimgui_plugin_handle* plugin = distimgui_loader_plugin_open("libdistimgui_colortextedit_iplugin.dll");
+if (plugin == nullptr) { /* distimgui_loader_error() */ }
+const char* reason = nullptr;
+if (distimgui_loader_plugin_init(plugin, distimgui_host_services_instance(), &reason) != DISTIMGUI_PLUGIN_OK) {
+    /* reason */
 }
+if (ImGuiColorTextEdit::Available() && ImGuiColorTextEdit::Initialize()) {
+    /* use the API */
+}
+distimgui_loader_plugin_shutdown(plugin);
+distimgui_loader_plugin_close(plugin);
 ```
-
-The complete host skeleton (renderer caps, context, frame loop, shutdown) is in
-[section 4](#4-complete-host-skeleton).
 
 ### 1.3 How the header functions behave
 
@@ -185,7 +197,10 @@ the raw broker call). Scalar getters and all non-string functions work over the 
 repository's tests run the plugin in-process; the UI tunnel itself is served by the broker (see
 `DistVisualNodeSystem/tests/broker_area` and `DistImGuiRichMd/tests/richmd_broker`).
 
-## 2. How the tunnel is organised
+## 2. How the tunnel is organised (IPLUGIN)
+
+In STATIC/SHARED modes the header functions call the linked plugin library directly; this
+section and the tunnel notes describe the IPLUGIN path.
 
 - **No Dear ImGui source in the plugin.** `third_party/ImGuiColorTextEdit/TextEditor.cpp` is
   compiled unmodified against the host's Dear ImGui headers for types and enums only.
@@ -622,7 +637,9 @@ if (current != previous)
 }
 ```
 
-## 4. Complete host skeleton
+## 4. Complete host skeleton (IPLUGIN)
+
+For STATIC/SHARED, omit the loader steps and call the same API directly after `Initialize()`.
 
 ```cpp
 #include "distimgui_colortextedit/colortextedit.hpp"
@@ -667,7 +684,7 @@ void HostUi()
 
 int main(int argc, char** argv)
 {
-    const char* plugin_path = argc > 1 ? argv[1] : "libdistimgui_colortextedit_plugin.dll";
+    const char* plugin_path = argc > 1 ? argv[1] : "libdistimgui_colortextedit_iplugin.dll";
 
     ImGui::CreateContext();
     ImGui::GetIO().IniFilename = nullptr;

@@ -1,0 +1,12 @@
+@PACKAGE_INIT@
+
+include(CMakeFindDependencyMacro)
+find_dependency(DistImgui CONFIG)
+
+set(DistImGuiColorTextEdit_INCLUDE_DIR "${PACKAGE_PREFIX_DIR}/include")
+set(DistImGuiColorTextEdit_STATIC @STATIC@)
+set(DistImGuiColorTextEdit_SHARED @SHARED@)
+set(DistImGuiColorTextEdit_IPLUGIN @IPLUGIN@)
+
+include("${CMAKE_CURRENT_LIST_DIR}/DistImGuiColorTextEditTargets.cmake")
+check_required_components(DistImGuiColorTextEdit)

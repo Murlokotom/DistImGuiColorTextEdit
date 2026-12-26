@@ -1,14 +1,17 @@
-﻿// Host side of the ImGuiColorTextEdit plugin test.
-//
-// The host links Dear ImGui (null renderer) and distimgui, loads the isolated plugin and uses only
-// the free functions from distimgui_colortextedit/colortextedit.hpp. The plugin compiles its own
-// private Dear ImGui and the unmodified upstream TextEditor; the host never sees TextEditor.
+﻿// Host side of the ImGuiColorTextEdit plugin test. The same source is built in each enabled plugin
+// mode: STATIC/SHARED call the linked plugin directly, IPLUGIN loads the isolated DLL and goes
+// through the UI tunnel.
 
 #include "distimgui_colortextedit/colortextedit.hpp"
 
 #include "imgui.h"
 
+#if defined(DISTIMGUICOLORTEXTEDIT_STATIC) || defined(DISTIMGUICOLORTEXTEDIT_SHARED)
+#define CT_TEST_DIRECT 1
+#endif
+
 #include "dist/distimgui_renderer_null.h"
+#if !defined(CT_TEST_DIRECT)
 #include "host/distimgui_host.h"
 #include "host/distimgui_host_services.h"
 #include "host/distimgui_plugin.h"
@@ -16,6 +19,7 @@
 #include "renderer/distimgui_renderer_caps.h"
 #include "sdk/distimgui_manifest.hpp"
 #include "tunnel/distimgui_tunnel.h"
+#endif
 
 #include <algorithm>
 #include <cmath>
@@ -94,7 +98,9 @@ FrameResult RunFrame(int editor, float editor_width, float editor_height)
     ImGui::Render();
     ImDrawData* draw_data = ImGui::GetDrawData();
     distimgui_null_render_draw_data(draw_data);
+#if !defined(CT_TEST_DIRECT)
     distimgui_host_services_poll();
+#endif
     result.draw_data = draw_data;
     result.hash = HashGeometry(draw_data);
     result.vertices = draw_data->TotalVtxCount;
@@ -105,11 +111,16 @@ FrameResult RunFrame(int editor, float editor_width, float editor_height)
 
 int main(int argc, char** argv)
 {
+#if !defined(CT_TEST_DIRECT)
     if (argc < 2)
     {
         std::fprintf(stderr, "usage: editor_smoke_test <path-to-plugin>\n");
         return 2;
     }
+#else
+    (void)argc;
+    (void)argv;
+#endif
 
     ImGui::CreateContext();
     ImGuiIO& io = ImGui::GetIO();
@@ -120,6 +131,10 @@ int main(int argc, char** argv)
     io.AddMousePosEvent(-3.402823466e+38F, -3.402823466e+38F);
     distimgui_null_init();
 
+#if defined(CT_TEST_DIRECT)
+    CHECK(ImGuiColorTextEdit::Available(), "direct plugin is available");
+    CHECK(ImGuiColorTextEdit::Initialize(), "direct plugin initialize is a no-op returning true");
+#else
     distimgui_render_caps caps = {};
     CHECK(distimgui_renderer_caps(&caps) == 0, "null renderer reports its caps");
     distimgui_host_services_set_render_caps(&caps);
@@ -168,6 +183,9 @@ int main(int argc, char** argv)
     {
         return 1;
     }
+    CHECK(ImGuiColorTextEdit::Available(), "isolated plugin is loaded and available");
+    CHECK(ImGuiColorTextEdit::Initialize(), "isolated plugin initialize succeeds");
+#endif
 
     // 4. Create an editor and use the ImGui-like free functions.
     const int editor = ImGuiColorTextEdit::CreateEditor();
@@ -227,6 +245,8 @@ int main(int argc, char** argv)
     CHECK(frame.textures >= 1, "the plugin's font atlas is a host texture");
     CHECK(frame.hash != 0u, "geometry hash");
     const uint32_t settled_hash = frame.hash;
+    const int settled_vertices = frame.vertices;
+    const int settled_textures = frame.textures;
 
     // 6. Input: click into the text area, type characters and press Enter.
     ImGui::GetIO().AddMousePosEvent(120.0f, 120.0f);
@@ -267,6 +287,7 @@ int main(int argc, char** argv)
     ImGuiColorTextEdit::Undo(editor);
     ImGuiColorTextEdit::Undo(editor);
     const std::string after_undo = ImGuiColorTextEdit::GetText(editor);
+    const int final_changes = ImGuiColorTextEdit::GetChangeCount(editor);
     std::printf("after undo: %u bytes\n", static_cast<unsigned>(after_undo.size()));
     CHECK(after_undo.find("XY") == std::string::npos, "Undo removed the typed text");
 
@@ -282,7 +303,11 @@ int main(int argc, char** argv)
     ImGuiColorTextEdit::DestroyEditor(editor);
 
     // 8. Shut down; the host keeps rendering its own UI.
+#if defined(CT_TEST_DIRECT)
+    ImGuiColorTextEdit::Shutdown();
+#else
     distimgui_loader_plugin_shutdown(plugin);
+#endif
     for (int i = 0; i < 2; i++)
     {
         distimgui_null_new_frame();
@@ -292,12 +317,22 @@ int main(int argc, char** argv)
         ImGui::End();
         ImGui::Render();
         distimgui_null_render_draw_data(ImGui::GetDrawData());
+#if !defined(CT_TEST_DIRECT)
         distimgui_host_services_poll();
+#endif
     }
+#if !defined(CT_TEST_DIRECT)
     distimgui_loader_plugin_close(plugin);
     distimgui_host_services_reset();
+#endif
     distimgui_null_shutdown();
     ImGui::DestroyContext();
+    std::printf("PARITY_HASH %08x\n", settled_hash);
+    std::printf("PARITY_SIGNATURE vertices=%d textures=%d text_bytes=%u changes=%d\n",
+                settled_vertices,
+                settled_textures,
+                static_cast<unsigned>(after_undo.size()),
+                final_changes);
 
     if (g_failures != 0)
     {

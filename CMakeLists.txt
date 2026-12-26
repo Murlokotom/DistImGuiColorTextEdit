@@ -1,42 +1,95 @@
 ﻿cmake_minimum_required(VERSION 3.20)
-project(DistImGuiColorTextEdit VERSION 0.1.0 LANGUAGES CXX)
+project(DistImGuiColorTextEdit VERSION 0.2.0 LANGUAGES CXX)
 
-# ImGuiColorTextEdit as an isolated distimgui widget plugin. The plugin embeds the unmodified
-# upstream editor (third_party/ImGuiColorTextEdit) and a private, hidden copy of Dear ImGui, and
-# exposes free functions (ImGuiColorTextEdit::ShowEditor, ...) over the distimgui C ABI.
+# ImGuiColorTextEdit as a distimgui widget plugin with three independent modes:
+#   STATIC  - static archive linked into the executable, uses the host's Dear ImGui
+#   SHARED  - DLL + import library linked to the host's shared runtime
+#   IPLUGIN - isolated DLL over the C ABI and UI tunnel (any host packing, cross-compiler allowed)
 #
-# Build against an installed distimgui (0.3 dev or newer, host services v4):
-#   cmake -S . -B build -DDistImgui_DIR=<prefix>/lib/cmake/DistImgui
-#   cmake --build build
-#   ctest --test-dir build
+# All enabled modes can be built together and have distinct library names.
+#
+#   python tools/configure.py -G Ninja -DDistImgui_DIR=<prefix>/lib/cmake/DistImgui
+#   cmake --build Build<hex>
+#   ctest --test-dir Build<hex> --output-on-failure
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
+set(CMAKE_POSITION_INDEPENDENT_CODE ON)
+
+option(STATIC "Build the static library plugin" ON)
+option(SHARED "Build the shared library plugin (DLL + import library)" ON)
+option(IPLUGIN "Build the isolated plugin DLL (C ABI + UI tunnel)" ON)
 
 find_package(DistImgui CONFIG REQUIRED)
+if(NOT DistImgui_PACKING)
+    message(FATAL_ERROR "ImGuiColorTextEdit: the installed DistImgui package is too old (no DistImgui_PACKING)")
+endif()
 if(NOT DISTIMGUI_INCLUDE_DIR)
-    get_filename_component(DistImgui_PREFIX "${DistImgui_DIR}/../../.." ABSOLUTE)
-    set(DISTIMGUI_INCLUDE_DIR "${DistImgui_PREFIX}/include")
+    if(DistImgui_INCLUDE_DIR)
+        set(DISTIMGUI_INCLUDE_DIR "${DistImgui_INCLUDE_DIR}")
+    else()
+        get_filename_component(DistImgui_PREFIX "${DistImgui_DIR}/../../.." ABSOLUTE)
+        set(DISTIMGUI_INCLUDE_DIR "${DistImgui_PREFIX}/include")
+    endif()
 endif()
-if(NOT EXISTS "${DISTIMGUI_INCLUDE_DIR}/host/distimgui_host.h")
-    message(FATAL_ERROR "distimgui headers not found at ${DISTIMGUI_INCLUDE_DIR}")
+if(NOT EXISTS "${DISTIMGUI_INCLUDE_DIR}/dist/distimgui_module.h")
+    message(FATAL_ERROR "ImGuiColorTextEdit: distimgui headers not found at ${DISTIMGUI_INCLUDE_DIR}")
 endif()
-message(STATUS "ImGuiColorTextEdit: distimgui headers at ${DISTIMGUI_INCLUDE_DIR}")
-
-# The unmodified upstream source includes imgui.h/imgui_internal.h for types, enums and flags. The
-# headers come from the installed distimgui package; no Dear ImGui source is compiled into the
-# plugin, and every ImGui:: call it makes is forwarded to the host through the UI tunnel.
 set(DISTIMGUICT_IMGUI_INCLUDE_DIR "${DISTIMGUI_INCLUDE_DIR}/third_party/imgui" CACHE PATH
-    "Dear ImGui headers matching the host (types and enums only)")
+    "Dear ImGui headers matching the host")
 if(NOT EXISTS "${DISTIMGUICT_IMGUI_INCLUDE_DIR}/imgui.h" OR NOT EXISTS "${DISTIMGUICT_IMGUI_INCLUDE_DIR}/imgui_internal.h")
-    message(FATAL_ERROR "Dear ImGui headers not found at ${DISTIMGUICT_IMGUI_INCLUDE_DIR}; install the distimgui package with its headers")
+    message(FATAL_ERROR "ImGuiColorTextEdit: Dear ImGui headers not found at ${DISTIMGUICT_IMGUI_INCLUDE_DIR}")
+endif()
+
+if(NOT STATIC AND NOT SHARED AND NOT IPLUGIN)
+    message(FATAL_ERROR "ImGuiColorTextEdit: enable at least one of STATIC, SHARED, IPLUGIN")
+endif()
+
+# STATIC and SHARED share the host's Dear ImGui runtime: the same compiler, CRT and ABI are required.
+if(STATIC OR SHARED)
+    if(NOT CMAKE_CXX_COMPILER_ID STREQUAL DistImgui_CXX_COMPILER_ID OR
+       NOT CMAKE_CXX_COMPILER_VERSION STREQUAL DistImgui_CXX_COMPILER_VERSION)
+        message(FATAL_ERROR
+            "ImGuiColorTextEdit: STATIC/SHARED require the host compiler ${DistImgui_CXX_COMPILER_ID} "
+            "${DistImgui_CXX_COMPILER_VERSION}, got ${CMAKE_CXX_COMPILER_ID} ${CMAKE_CXX_COMPILER_VERSION}")
+    endif()
+endif()
+if(SHARED AND DistImgui_PACKING STREQUAL "SINGLE_STATIC")
+    message(FATAL_ERROR "ImGuiColorTextEdit: SHARED requires a host built with SINGLE_SHARED or SEPARATED_SHARED")
+endif()
+if(IPLUGIN AND NOT DistImgui_IPLUGIN_SUPPORT)
+    message(FATAL_ERROR "ImGuiColorTextEdit: IPLUGIN requires distimgui built with IPLUGIN_SUPPORT=ON")
+endif()
+
+set(DISTIMGUICT_DIRECT_CXX_STANDARD ${DistImgui_CXX_STANDARD})
+if(DISTIMGUICT_DIRECT_CXX_STANDARD LESS 17)
+    set(DISTIMGUICT_DIRECT_CXX_STANDARD 17)
 endif()
 
 set(DISTIMGUICT_THIRD_PARTY_DIR "${CMAKE_CURRENT_SOURCE_DIR}/third_party/ImGuiColorTextEdit")
 
-option(DISTIMGUICT_BUILD_TESTS "Build the editor smoke test" ON)
-option(DISTIMGUICT_BUILD_EXAMPLES "Build the interactive editor demo" ON)
+# Installed distimgui DLLs live in <prefix>/bin; tests and demos copy them next to the executable
+# so they run without a modified PATH.
+function(distimgui_copy_prefix_dlls target)
+    if(WIN32 AND DistImgui_PREFIX)
+        file(GLOB _distimgui_prefix_dlls "${DistImgui_PREFIX}/bin/*.dll")
+        foreach(_dll IN LISTS _distimgui_prefix_dlls)
+            add_custom_command(TARGET ${target} POST_BUILD
+                COMMAND ${CMAKE_COMMAND} -E copy_if_different "${_dll}" "$<TARGET_FILE_DIR:${target}>"
+                VERBATIM)
+        endforeach()
+    endif()
+endfunction()
+
+function(distimgui_copy_target_dll target dependency)
+    add_custom_command(TARGET ${target} POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different "$<TARGET_FILE:${dependency}>" "$<TARGET_FILE_DIR:${target}>"
+        VERBATIM)
+endfunction()
+
+option(DISTIMGUICT_BUILD_TESTS "Build the editor smoke tests" ON)
+option(DISTIMGUICT_BUILD_EXAMPLES "Build the interactive editor demos" ON)
 
 add_subdirectory(src)
 if(DISTIMGUICT_BUILD_TESTS)
@@ -46,3 +99,38 @@ endif()
 if(DISTIMGUICT_BUILD_EXAMPLES)
     add_subdirectory(examples)
 endif()
+
+include(CMakePackageConfigHelpers)
+set(DISTIMGUICT_INSTALL_TARGETS "")
+if(STATIC)
+    list(APPEND DISTIMGUICT_INSTALL_TARGETS distimgui_colortextedit_static)
+endif()
+if(SHARED)
+    list(APPEND DISTIMGUICT_INSTALL_TARGETS distimgui_colortextedit_shared)
+endif()
+if(IPLUGIN)
+    list(APPEND DISTIMGUICT_INSTALL_TARGETS distimgui_colortextedit_iplugin)
+endif()
+
+install(TARGETS ${DISTIMGUICT_INSTALL_TARGETS}
+    EXPORT DistImGuiColorTextEditTargets
+    ARCHIVE DESTINATION lib
+    RUNTIME DESTINATION bin
+    LIBRARY DESTINATION lib)
+install(DIRECTORY include/ DESTINATION include)
+install(EXPORT DistImGuiColorTextEditTargets
+    NAMESPACE DistImGuiColorTextEdit::
+    DESTINATION lib/cmake/DistImGuiColorTextEdit)
+configure_package_config_file(
+    "${CMAKE_CURRENT_SOURCE_DIR}/cmake/DistImGuiColorTextEditConfig.cmake.in"
+    "${CMAKE_BINARY_DIR}/DistImGuiColorTextEditConfig.cmake"
+    INSTALL_DESTINATION lib/cmake/DistImGuiColorTextEdit)
+write_basic_package_version_file(
+    "${CMAKE_BINARY_DIR}/DistImGuiColorTextEditConfigVersion.cmake"
+    VERSION ${PROJECT_VERSION}
+    COMPATIBILITY SameMajorVersion
+    ARCH_INDEPENDENT)
+install(FILES
+    "${CMAKE_BINARY_DIR}/DistImGuiColorTextEditConfig.cmake"
+    "${CMAKE_BINARY_DIR}/DistImGuiColorTextEditConfigVersion.cmake"
+    DESTINATION lib/cmake/DistImGuiColorTextEdit)

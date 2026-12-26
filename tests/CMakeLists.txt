@@ -1,26 +1,77 @@
-﻿# The smoke test drives the plugin through the ImGui-like free functions in colortextedit.hpp.
-add_executable(editor_smoke_test editor_smoke/main.cpp)
-target_compile_options(editor_smoke_test PRIVATE -Wall -Wextra -Wpedantic)
-target_include_directories(editor_smoke_test PRIVATE "${PROJECT_SOURCE_DIR}/include")
-target_link_libraries(editor_smoke_test PRIVATE
-    DistImgui::imgui_core
-    DistImgui::imgui_widgets
-    DistImgui::imgui_fonts_stb
-    DistImgui::imgui_renderer_null
-    DistImgui::dist_imgui_loader
-    DistImgui::dist_imgui_host_services
-    DistImgui::dist_imgui_widget_tunnel
-    DistImgui::dist_imgui_abi)
-add_dependencies(editor_smoke_test distimgui_colortextedit_plugin)
-add_test(NAME editor_smoke COMMAND editor_smoke_test $<TARGET_FILE:distimgui_colortextedit_plugin>)
+﻿# Tests in every enabled plugin mode. STATIC and SHARED link the plugin directly; IPLUGIN loads
+# the isolated DLL through distimgui's loader and UI tunnel. All modes must produce the same
+# geometry hash (parity test).
 
-# Isolation: the plugin depends on no host library and no Dear ImGui DLL.
-find_program(DISTIMGUICT_PYTHON NAMES python python3)
-find_program(DISTIMGUICT_OBJDUMP NAMES objdump HINTS "C:/msys64/ucrt64/bin")
-if(DISTIMGUICT_PYTHON AND DISTIMGUICT_OBJDUMP)
-    add_test(NAME editor_no_host_imports
-        COMMAND "${DISTIMGUICT_PYTHON}" "${PROJECT_SOURCE_DIR}/tools/check_isolated.py"
-                --binary $<TARGET_FILE:distimgui_colortextedit_plugin>
-                --objdump "${DISTIMGUICT_OBJDUMP}"
-                --forbid imgui dist_imgui)
+find_package(Python3 COMPONENTS Interpreter)
+
+function(distimgui_ct_test_target target plugin_target is_iplugin)
+    target_compile_options(${target} PRIVATE -Wall -Wextra -Wpedantic)
+    distimgui_copy_prefix_dlls(${target})
+    target_link_libraries(${target} PRIVATE
+        ${plugin_target}
+        DistImgui::runtime
+        DistImgui::imgui_renderer_null
+        DistImgui::imgui_fonts_stb
+        DistImgui::imgui_fonts_freetype)
+    if(is_iplugin)
+        target_link_libraries(${target} PRIVATE
+            DistImgui::dist_imgui_loader
+            DistImgui::dist_imgui_host_services
+            DistImgui::dist_imgui_widget_tunnel
+            DistImgui::dist_imgui_abi)
+        add_dependencies(${target} ${plugin_target})
+        distimgui_copy_target_dll(${target} ${plugin_target})
+    endif()
+endfunction()
+
+set(DISTIMGUICT_PARITY_ARGS "")
+
+if(STATIC)
+    add_executable(editor_smoke_static editor_smoke/main.cpp)
+    distimgui_ct_test_target(editor_smoke_static distimgui_colortextedit_static FALSE)
+    add_test(NAME editor_smoke_static COMMAND editor_smoke_static)
+    list(APPEND DISTIMGUICT_PARITY_ARGS --static-exe $<TARGET_FILE:editor_smoke_static>)
+endif()
+
+if(SHARED)
+    add_executable(editor_smoke_shared editor_smoke/main.cpp)
+    distimgui_ct_test_target(editor_smoke_shared distimgui_colortextedit_shared FALSE)
+    distimgui_copy_target_dll(editor_smoke_shared distimgui_colortextedit_shared)
+    add_test(NAME editor_smoke_shared COMMAND editor_smoke_shared)
+    list(APPEND DISTIMGUICT_PARITY_ARGS --shared-exe $<TARGET_FILE:editor_smoke_shared>)
+endif()
+
+if(IPLUGIN)
+    add_executable(editor_smoke_iplugin editor_smoke/main.cpp)
+    distimgui_ct_test_target(editor_smoke_iplugin distimgui_colortextedit_iplugin TRUE)
+    add_test(NAME editor_smoke_iplugin
+        COMMAND editor_smoke_iplugin $<TARGET_FILE:distimgui_colortextedit_iplugin>)
+    list(APPEND DISTIMGUICT_PARITY_ARGS
+        --iplugin-exe $<TARGET_FILE:editor_smoke_iplugin>
+        --iplugin-plugin $<TARGET_FILE:distimgui_colortextedit_iplugin>)
+
+    find_program(DISTIMGUICT_OBJDUMP NAMES objdump HINTS "C:/msys64/ucrt64/bin")
+    if(Python3_Interpreter_FOUND AND DISTIMGUICT_OBJDUMP)
+        add_test(NAME editor_no_host_imports
+            COMMAND "${Python3_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/tools/check_isolated.py"
+                    --binary $<TARGET_FILE:distimgui_colortextedit_iplugin>
+                    --objdump "${DISTIMGUICT_OBJDUMP}"
+                    --forbid imgui dist_imgui)
+    endif()
+endif()
+
+set(_mode_count 0)
+if(STATIC)
+    math(EXPR _mode_count "${_mode_count} + 1")
+endif()
+if(SHARED)
+    math(EXPR _mode_count "${_mode_count} + 1")
+endif()
+if(IPLUGIN)
+    math(EXPR _mode_count "${_mode_count} + 1")
+endif()
+if(Python3_Interpreter_FOUND AND _mode_count GREATER 1)
+    add_test(NAME editor_mode_parity
+        COMMAND "${Python3_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/tools/check_parity.py"
+                ${DISTIMGUICT_PARITY_ARGS})
 endif()
