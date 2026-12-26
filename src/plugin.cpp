@@ -1168,7 +1168,15 @@ const distimgui_tunnel_entry kEntries[] = {
 };
 
 #if defined(DISTIMGUICT_DIRECT)
-extern "C" int distimgui_ct_invoke(const char* function, distimgui_arg* args, std::uint32_t count, std::int32_t* result)
+#if defined(DISTIMGUICOLORTEXTEDIT_SHARED) && defined(_WIN32)
+#define DISTIMGUI_PLUGIN_EXPORT __declspec(dllexport)
+#elif !defined(_WIN32)
+#define DISTIMGUI_PLUGIN_EXPORT __attribute__((visibility("default")))
+#else
+#define DISTIMGUI_PLUGIN_EXPORT
+#endif
+
+extern "C" DISTIMGUI_PLUGIN_EXPORT int distimgui_ct_invoke(const char* function, distimgui_arg* args, std::uint32_t count, std::int32_t* result)
 {
     if (function == nullptr)
     {
