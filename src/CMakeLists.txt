@@ -62,12 +62,13 @@ if(IPLUGIN)
     distimgui_ct_configure_target(distimgui_colortextedit_iplugin)
     target_compile_definitions(distimgui_colortextedit_iplugin PRIVATE DISTIMGUICOLORTEXTEDIT_IPLUGIN=1)
     target_compile_definitions(distimgui_colortextedit_iplugin INTERFACE DISTIMGUICOLORTEXTEDIT_IPLUGIN=1)
-    target_link_options(distimgui_colortextedit_iplugin PRIVATE -static-libgcc -static-libstdc++)
     if(WIN32)
+        # Isolated plugin: statically link the C/C++ runtime and winpthread into the DLL.
         target_link_options(distimgui_colortextedit_iplugin PRIVATE
-            -Wl,--no-undefined -Wl,--exclude-libs,ALL -Wl,--enable-runtime-pseudo-reloc)
+            -static -Wl,--no-undefined -Wl,--exclude-libs,ALL -Wl,--enable-runtime-pseudo-reloc)
     else()
-        target_link_options(distimgui_colortextedit_iplugin PRIVATE -Wl,-z,defs -Wl,--exclude-libs,ALL)
+        target_link_options(distimgui_colortextedit_iplugin PRIVATE
+            -static-libgcc -static-libstdc++ -Wl,-z,defs -Wl,--exclude-libs,ALL)
     endif()
     set_target_properties(distimgui_colortextedit_iplugin PROPERTIES
         CXX_STANDARD 17

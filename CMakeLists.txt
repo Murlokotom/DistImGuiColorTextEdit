@@ -21,8 +21,9 @@ option(STATIC "Build the static library plugin" ON)
 option(SHARED "Build the shared library plugin (DLL + import library)" ON)
 option(IPLUGIN "Build the isolated plugin DLL (C ABI + UI tunnel)" ON)
 
-if(TARGET DistImgui::runtime)
-    # In-tree add_subdirectory: the parent project provides the DistImgui targets and variables.
+if(DISTIMGUI_IN_TREE OR TARGET DistImgui::runtime)
+    # In-tree add_subdirectory: the parent project provides the DistImgui targets/headers/variables
+    # (DISTIMGUI_IN_TREE also allows a headers-only IPLUGIN-only nested build).
     set(DISTIMGUI_IN_TREE TRUE)
 else()
     find_package(DistImgui CONFIG REQUIRED)
