@@ -42,7 +42,7 @@ Common lifecycle functions in every mode:
 **Font requirement:** the upstream editor uses a fixed character grid measured from `#`, so it
 requires a monospace font. Proportional fonts (for example Roboto) render with misplaced glyphs and
 drifting caret/mouse positions; this is the upstream design, not a plugin bug. See
-`doc/usage.md` §1.4 for details, including why FreeType and stb_truetype metrics differ.
+doc/usage.md section 1.4 for details, including why FreeType and stb_truetype metrics differ.
 
 ## How it works
 
