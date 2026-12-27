@@ -214,8 +214,7 @@ Note: broker CALL arguments are limited: `STR` arguments to 127 bytes, and `BUF`
 are not written back by the broker channel (so the string-returning functions `GetText`,
 `GetLineText`, `GetSectionText`, `GetLanguageNames`, `GetLanguageName` return empty strings over
 the raw broker call). Scalar getters and all non-string functions work over the broker. This
-repository's tests run the plugin in-process; the UI tunnel itself is served by the broker (see
-`DistVisualNodeSystem/tests/broker_area` and `DistImGuiRichMd/tests/richmd_broker`).
+repository's tests run the plugin in-process; broker execution is provided by distimgui.
 
 ## 2. How the tunnel is organised (IPLUGIN)
 
@@ -247,8 +246,8 @@ section and the tunnel notes describe the IPLUGIN path.
   header handles arbitrary lengths.
 - **Broker.** The same plugin can run in `distimgui_broker.exe`: the broker provides its own
   `distimgui_ui_tunnel` table whose calls are serialized as `UI_CALL` / `UI_REPLY` messages in the
-  shared memory block and executed by the host's `src/broker_client/ui_dispatch.cpp`; clipboard and
-  textures use the broker `INTERACT` channel. The plugin's import table contains no `imgui` or
+  shared memory block and executed by the host broker client on its own ImGui context; clipboard
+  and textures use the broker `INTERACT` channel. The plugin's import table contains no `imgui` or
   `dist_imgui` DLL and it exports only `distimgui_plugin_export_v1`.
 
 ## 3. API reference
@@ -771,16 +770,15 @@ the manual `NewFrame`/`Render` sequence; see `examples/editor_demo/main.cpp`.
 
 ## 6. Runner, screenshots and calling without this header
 
-- `distimgui::Runner` (`distributed_imgui/include/sdk/distimgui_runner.hpp`) creates the window,
+- `distimgui::Runner` (the distimgui SDK header `sdk/distimgui_runner.hpp`) creates the window,
   loads/unloads this plugin DLL (`LoadPlugin`/`UnloadPlugin`), switches visual backends
   (`RequestBackend`) and font rasterizers (`RequestFontDriver`), runs the frame loop
   (`Run` or `BeginFrame`/`EndFrame`) and saves BMP/RGBA screenshots
-  (`RequestScreenshot`/`LastScreenshot`). The `usertest` project in `distributed_imgui/../usertest`
-  is a complete example.
+  (`RequestScreenshot`/`LastScreenshot`).
 - Without including this header, the host can call the plugin through the widget tunnel module
-  `colortextedit` using `distimgui::client::Call` (`include/sdk/distimgui_client.hpp`) and discover
-  function signatures from the manifest using `distimgui::manifest::Document`
-  (`include/sdk/distimgui_manifest.hpp`). See `distributed_imgui/doc/16-plugin-isolation.md`.
+  `colortextedit` using `distimgui::client::Call` (SDK header `sdk/distimgui_client.hpp`) and
+  discover function signatures from the manifest using `distimgui::manifest::Document`
+  (`sdk/distimgui_manifest.hpp`).
 - In IPLUGIN mode the plugin's upstream `ImGui::` calls are implemented by
   `src/imgui_tunnel_shim.cpp`; it snapshots the host frame state and mirrors layout state read by
   upstream code (for example `ImGuiWindow::DC.IsSameLine`), so direct (STATIC/SHARED) and isolated

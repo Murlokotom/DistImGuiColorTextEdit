@@ -3,8 +3,7 @@
 > **Modes:** this document describes the `IPLUGIN` (isolated DLL + C ABI + UI tunnel) architecture.
 > The same repository also builds `STATIC` and `SHARED` modes, where the unmodified upstream code is
 > linked to the host runtime and calls the host Dear ImGui directly; one public header selects the
-> mode with `*_STATIC`/`*_SHARED`/`*_IPLUGIN` macros. See the repository README and
-> `distributed_imgui/doc/16-plugin-isolation.md`.
+> mode with `*_STATIC`/`*_SHARED`/`*_IPLUGIN` macros. See the repository README.
 
 ## Goal
 
@@ -80,8 +79,8 @@ services version 4 that already existed (input snapshot `io_get_state`, clipboar
 - UI tunnel v3 made `InputText` host-buffer owned (`input_text` / `input_text_result`) and the
   value-based widgets use result structs, so no plugin callback or buffer pointer crosses the
   boundary for the widgets the editor uses. The broker process serves the UI tunnel over IPC
-  (`UI_CALL`/`UI_REPLY`, `tests/broker_area` in DistVisualNodeSystem, `tests/richmd_broker` in
-  DistImGuiRichMd); this editor's tests run in-process.
+  (`UI_CALL`/`UI_REPLY`); this editor's own tests run in-process, and the plugin can also be
+  hosted by distimgui's broker process.
 - One fake IO state is shared by all editors. Two visible editors in the same host frame would both
   consume the same queued text characters; a single focused editor per frame is supported.
 - `PlatformImeData` written by the upstream code is captured in the shim's fake context and not
