@@ -164,3 +164,15 @@ if (call.exec(&result) != DISTIMGUI_CALL_OK) { /* call.error() */ }
 
 The distimgui host documentation describes the plugin-side UI tunnel shim and the
 Runner/display/screenshot helpers.
+
+## Releases
+
+Version tags (`v<version>`) trigger the GitHub Actions release workflow. Each release attaches:
+
+- source archives (`-source.zip` and `-source.tar.gz`);
+- isolated-module archives for Windows x64 (`.zip`) and Linux x64 (`.tar.gz`) containing the
+  `IPLUGIN` library, the public header, `LICENSE` and `README.md`.
+
+The plugin libraries statically include the C/C++ runtime and bundled helper libraries; on Windows
+they import only Windows system DLLs, and on Linux they depend only on the standard system C/math
+runtime.

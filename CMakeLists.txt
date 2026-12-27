@@ -1,5 +1,5 @@
 ﻿cmake_minimum_required(VERSION 3.20)
-project(DistImGuiColorTextEdit VERSION 0.2.0 LANGUAGES CXX)
+project(DistImGuiColorTextEdit VERSION 1.93.1 LANGUAGES CXX)
 
 # ImGuiColorTextEdit as a distimgui widget plugin with three independent modes:
 #   STATIC  - static archive linked into the executable, uses the host's Dear ImGui
