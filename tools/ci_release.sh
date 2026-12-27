@@ -1,6 +1,10 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+case "$(uname -s)" in
+  MINGW*|MSYS*|CYGWIN*) export PATH="/ucrt64/bin:$PATH" ;;
+esac
+
 PROJECT="DistImGuiColorTextEdit"
 IPLUGIN_TARGET="distimgui_colortextedit_iplugin"
 IPLUGIN_BASENAME="libdistimgui_colortextedit_iplugin"
