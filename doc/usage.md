@@ -128,7 +128,27 @@ Consequences for the host code:
 - all functions are single-threaded UI calls: call them from the same thread as the Dear ImGui
   frame.
 
-### 1.4 Calling the plugin through the broker
+### 1.4 Font requirement: monospace
+
+The upstream editor lays text out on a fixed character grid. It measures the cell width once as
+`CalcTextSize("#").x` and draws every glyph at `column * glyphSize.x` with `ImFont::RenderChar`;
+the per-glyph `AdvanceX` is not used for placement. Use a **monospace** font for the editor
+(Roboto Mono, JetBrains Mono, Hack, Cousine, DejaVu Sans Mono, Inconsolata, ...).
+
+With a proportional font such as Roboto, narrow glyphs float inside oversized cells, wide glyphs
+overlap their neighbours, and caret/mouse mapping drifts from the rendered glyphs. This is the
+upstream fixed-cell design, not a plugin, tunnel or distimgui defect, and it behaves the same in
+`STATIC`, `SHARED` and `IPLUGIN` modes.
+
+FreeType and stb_truetype also produce slightly different metrics for the same font: FreeType uses
+hinted advances and integer `bitmap_left`, while stb_truetype keeps fractional advances and
+subpixel/oversampled glyph offsets. The `#` cell width and each glyph's left bearing (`X0`) can
+therefore differ between the two rasterizers. This is harmless with a monospace font, but with a
+proportional font it changes how far each glyph is shifted inside its fixed cell. FreeType's
+`NoHinting`/`LightHinting` loader flags can reduce the metric difference, but they do not make a
+proportional font suitable for the grid.
+
+### 1.5 Calling the plugin through the broker
 
 The header functions target the in-process tunnel registry. When the plugin runs inside
 `distimgui_broker.exe`, call the same tunnel module with `distimgui_broker_call()` and
