@@ -14,6 +14,7 @@ function(distimgui_ct_configure_target target)
         "${DISTIMGUICT_THIRD_PARTY_DIR}")
     target_compile_definitions(${target} PRIVATE IMGUI_DEFINE_MATH_OPERATORS)
     target_compile_options(${target} PRIVATE -Wall -Wextra -Wpedantic)
+    target_link_libraries(${target} PUBLIC DistImgui::imgui_config)
     set_target_properties(${target} PROPERTIES
         CXX_VISIBILITY_PRESET hidden
         VISIBILITY_INLINES_HIDDEN ON

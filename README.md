@@ -10,7 +10,7 @@ The plugin builds in three independent modes from the same sources and the same 
 |---|---|---|---|
 | Static | `STATIC` | `libdistimgui_colortextedit_static.a` | calls the host Dear ImGui directly |
 | Shared | `SHARED` | `libdistimgui_colortextedit_shared.dll` + import lib | calls the host shared runtime directly |
-| Isolated | `IPLUGIN` | `libdistimgui_colortextedit_iplugin.dll` | isolated C ABI + UI tunnel v4 |
+| Isolated | `IPLUGIN` | `libdistimgui_colortextedit_iplugin.dll` | isolated C ABI + host services v6 + UI tunnel v5 |
 
 All three options default to `ON`; all enabled modes build together with distinct names.
 
@@ -50,7 +50,7 @@ The upstream `TextEditor.cpp` is compiled unmodified against the host's Dear ImG
 
 - in `STATIC`/`SHARED` its `ImGui::` calls resolve to the host runtime linked by the plugin;
 - in `IPLUGIN` `src/imgui_tunnel_shim.cpp` implements the `ImGui::` functions and `ImDrawList`
-  methods through `distimgui_ui_tunnel` (host services v5, UI tunnel v4), executed on the host's
+  methods through `distimgui_ui_tunnel` (host services v6, UI tunnel v5), executed on the host's
   context by the host services.
 
 In IPLUGIN mode the plugin links its C++ runtime statically, exports
@@ -105,8 +105,8 @@ target_link_libraries(app PRIVATE DistImGuiColorTextEdit::plugin_static) # or pl
 ```
 
 The target propagates the mode macro (`DISTIMGUICOLORTEXTEDIT_STATIC` / `_SHARED` / `_IPLUGIN`).
-For IPLUGIN, load the DLL through `distimgui_loader_plugin_init()` as usual (host services v5 with
-UI tunnel v4).
+For IPLUGIN, load the DLL through `distimgui_loader_plugin_init()` as usual (host services v6 with
+UI tunnel v5).
 
 ## Tests
 
@@ -134,8 +134,7 @@ The host can manage the window, visual/font drivers, plugin lifetime and screens
 `distimgui::Runner` (`include/sdk/distimgui_runner.hpp`):
 
 ```cpp
-distimgui::RunnerParams params;
-params.backend = "OPENGL3_GLFW";       // or "DX11_WIN32" with BACKEND_PLUGIN=ON
+distimgui::RunnerParams params;       // empty backend: first registered (DX11_WIN32 on Windows, OPENGL3_GLFW on Linux)
 params.font_driver = "stb_truetype";   // or "freetype"
 params.show_gui = [&] {
     if (ImGui::Button("Screenshot")) runner.RequestScreenshot("shot.bmp");
