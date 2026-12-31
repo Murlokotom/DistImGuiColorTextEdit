@@ -50,7 +50,7 @@ if(IPLUGIN)
         --iplugin-exe $<TARGET_FILE:editor_smoke_iplugin>
         --iplugin-plugin $<TARGET_FILE:distimgui_colortextedit_iplugin>)
 
-    find_program(DISTIMGUICT_OBJDUMP NAMES objdump HINTS "C:/msys64/ucrt64/bin")
+    find_program(DISTIMGUICT_OBJDUMP NAMES objdump)
     if(Python3_Interpreter_FOUND AND DISTIMGUICT_OBJDUMP)
         add_test(NAME editor_no_host_imports
             COMMAND "${Python3_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/tools/check_isolated.py"
