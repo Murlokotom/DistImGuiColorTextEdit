@@ -1,8 +1,9 @@
 # Using DistImGuiColorTextEdit
 
-`DistImGuiColorTextEdit` packages the widget library as a **distimgui** widget plugin. The host application does
-not include the upstream classes: it calls the free functions declared in `distimgui_colortextedit/colortextedit.hpp` and
-receives integer handles, plain values and `std::string`s.
+`DistImGuiColorTextEdit` packages the widget library as a **distimgui** widget plugin. The host
+application can call the free functions declared in `distimgui_colortextedit/colortextedit.hpp`
+(integer handles, plain values and `std::string`s), or in `STATIC`/`SHARED` include and use the
+original upstream `TextEditor` class directly.
 
 The same header and library sources build in three independent modes:
 
@@ -13,13 +14,16 @@ The same header and library sources build in three independent modes:
 | Isolated | `DistImGuiColorTextEdit::plugin_iplugin` | `libdistimgui_colortextedit_iplugin.dll` | `DISTIMGUICOLORTEXTEDIT_IPLUGIN` |
 
 If no mode macro is defined the header defaults to `IPLUGIN` (calls are no-ops/default values when
-the plugin is not loaded). `STATIC`/`SHARED` require the linked library; their functions call the
-host Dear ImGui directly. `IPLUGIN` uses the C ABI, host services v5 and UI tunnel v4; its tunnel
-module is `colortextedit`.
+the plugin is not loaded). `STATIC`/`SHARED` require the linked library; their wrappers call the
+linked `TextEditor` class directly and the host Dear ImGui runtime directly. `IPLUGIN` uses the C
+ABI, host services v5 and UI tunnel v4; its tunnel module is `colortextedit`. The tunnel table is
+also registered in `STATIC`/`SHARED` by `Initialize()` for Lua and IPLUGIN-style dispatch; the
+direct wrappers do not use it.
 
 | Item | Value |
 |---|---|
 | Public header | `distimgui_colortextedit/colortextedit.hpp` (C++17, header-only) |
+| Upstream headers (STATIC/SHARED) | installed under `include/ImGuiColorTextEdit/` (`TextEditor.h`, `languages/`, `extras/`) |
 | Library names | `libdistimgui_colortextedit_static.a`, `libdistimgui_colortextedit_shared.dll`, `libdistimgui_colortextedit_iplugin.dll` |
 | Tunnel module name (IPLUGIN) | `colortextedit` |
 | Host services (IPLUGIN) | version **5** with UI tunnel version **4** |
@@ -51,7 +55,7 @@ The public header includes `imgui.h` because the API takes Dear ImGui types and 
 
 ### 1.2 Initialising the plugin
 
-STATIC and SHARED need no loading and no host services:
+STATIC and SHARED need no plugin loading:
 
 ```cpp
 #include "distimgui_colortextedit/colortextedit.hpp"
@@ -67,10 +71,12 @@ ImGuiColorTextEdit::DestroyEditor(editor);
 ImGuiColorTextEdit::Shutdown();
 ```
 
-`Available()` returns true and `Initialize()` returns true as no-ops in STATIC/SHARED. In IPLUGIN,
-`Available()` checks whether the module is loaded and `Initialize()` returns `Available()`; the
-plugin is loaded with the standard distimgui loader and receives the host services table (version
-5 with UI tunnel v4), registering its widget table under `colortextedit`:
+`Available()` returns true in STATIC/SHARED. `Initialize()` registers the `colortextedit` tunnel
+table idempotently (using the host services instance) and returns true, so Lua or other tunnel
+clients can still dispatch calls in direct builds. In IPLUGIN, `Available()` checks whether the
+module is loaded and `Initialize()` returns `Available()`; the plugin is loaded with the standard
+distimgui loader and receives the host services table (version 5 with UI tunnel v4), registering
+its widget table under `colortextedit`:
 
 ```cpp
 #include "distimgui_colortextedit/colortextedit.hpp"
@@ -95,8 +101,10 @@ distimgui_loader_plugin_close(plugin);
 
 ### 1.3 How the header functions behave
 
-Every function in `namespace ImGuiColorTextEdit` is a small inline wrapper around one distimgui
-widget tunnel call:
+In `STATIC`/`SHARED`, every function in `namespace ImGuiColorTextEdit` calls the linked upstream
+`TextEditor` class directly (editor handles are integers to real `TextEditor` instances); no
+`distimgui_arg` or tunnel invocation is used. In `IPLUGIN`, every function is a small inline
+wrapper around one distimgui widget tunnel call:
 
 ```cpp
 // inside colortextedit.hpp (excerpt)
@@ -111,8 +119,12 @@ inline bool IsEmpty(int editor)
 
 Consequences for the host code:
 
-- the functions work while the plugin is loaded and initialised (the loader installs the tunnel
-  backend used by `distimgui::client::Call`);
+- in IPLUGIN the functions work while the plugin is loaded and initialised (the loader installs the
+  tunnel backend used by `distimgui::client::Call`); direct modes work as soon as the linked
+  library is present;
+- in `STATIC`/`SHARED` the original upstream API is available by including `TextEditor.h` (or
+  `ImGuiColorTextEdit/TextEditor.h`); the plugin target propagates both include directories. It is
+  the same compiled `TextEditor` implementation linked by the wrapper;
 - arguments are passed by value (`int`, `float`, `ImVec2`, flags as `int`, `const char*` strings
   are copied by the tunnel);
 - output strings (`GetText`, `GetLineText`, `GetSectionText`, `GetLanguageNames`,

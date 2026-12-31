@@ -160,6 +160,9 @@ install(TARGETS ${DISTIMGUICT_INSTALL_TARGETS}
     RUNTIME DESTINATION bin
     LIBRARY DESTINATION lib)
 install(DIRECTORY include/ DESTINATION include)
+if(STATIC OR SHARED)
+    install(DIRECTORY "${DISTIMGUICT_THIRD_PARTY_DIR}/" DESTINATION include/ImGuiColorTextEdit FILES_MATCHING PATTERN "*.h")
+endif()
 install(EXPORT DistImGuiColorTextEditTargets
     NAMESPACE DistImGuiColorTextEdit::
     DESTINATION lib/cmake/DistImGuiColorTextEdit)

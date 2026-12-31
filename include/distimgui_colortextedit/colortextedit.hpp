@@ -24,8 +24,9 @@
  *     ImGuiColorTextEdit::ShowEditor(editor, "source");
  *
  * Available(): true when the plugin is ready (always true in STATIC/SHARED; in IPLUGIN it checks
- * whether the plugin module is loaded). Initialize()/Shutdown() are lifecycle hooks: no-ops
- * returning true in STATIC/SHARED, and a load check/no-op in IPLUGIN.
+ * whether the plugin module is loaded). Initialize() registers the tunnel table idempotently in
+ * STATIC/SHARED and returns true; in IPLUGIN it is a load check. Shutdown() is a no-op in all
+ * modes.
  */
 
 #if (defined(DISTIMGUICOLORTEXTEDIT_STATIC) && defined(DISTIMGUICOLORTEXTEDIT_SHARED)) ||  \
@@ -43,7 +44,8 @@
 #include "imgui.h"
 
 #if defined(DISTIMGUICOLORTEXTEDIT_DIRECT)
-#include "tunnel/distimgui_tunnel.h"
+#include "ImGuiColorTextEdit/TextEditor.h"
+extern "C" int distimgui_ct_register_tunnel();
 #else
 #include "sdk/distimgui_client.hpp"
 #endif
@@ -52,10 +54,6 @@
 #include <cstring>
 #include <string>
 #include <vector>
-
-#if defined(DISTIMGUICOLORTEXTEDIT_DIRECT)
-extern "C" int distimgui_ct_invoke(const char* function, distimgui_arg* args, std::uint32_t count, std::int32_t* result);
-#endif
 
 namespace ImGuiColorTextEdit
 {
@@ -76,11 +74,11 @@ inline bool Available()
 #endif
 }
 
-/** Lifecycle hook: no-op (returns true) in STATIC/SHARED; checks the loaded module in IPLUGIN. */
+/** Lifecycle hook: registers the tunnel table in STATIC/SHARED; checks the loaded module in IPLUGIN. */
 inline bool Initialize()
 {
 #if defined(DISTIMGUICOLORTEXTEDIT_DIRECT)
-    return true;
+    return distimgui_ct_register_tunnel() == 0;
 #else
     return Available();
 #endif
@@ -89,91 +87,12 @@ inline bool Initialize()
 /** Lifecycle hook: no-op in all modes (the library stays loaded). */
 inline void Shutdown() {}
 
+#if !defined(DISTIMGUICOLORTEXTEDIT_DIRECT)
 namespace detail
 {
 class Call
 {
 public:
-#if defined(DISTIMGUICOLORTEXTEDIT_DIRECT)
-    Call(const char* /*module*/, const char* function)
-        : function_(function)
-    {
-    }
-    Call& i(int* value)
-    {
-        return Push(DISTIMGUI_ARG_INT, value, 0u, 0u);
-    }
-    Call& f(float* value)
-    {
-        return Push(DISTIMGUI_ARG_FLOAT, value, 0u, 0u);
-    }
-    Call& d(double* value)
-    {
-        return Push(DISTIMGUI_ARG_DOUBLE, value, 0u, 0u);
-    }
-    Call& b(int* value)
-    {
-        return Push(DISTIMGUI_ARG_BOOL, value, 0u, 0u);
-    }
-    Call& str(const char* value)
-    {
-        return Push(DISTIMGUI_ARG_STR, const_cast<char*>(value), 0u, 0u);
-    }
-    Call& buf(char* value, std::uint32_t capacity)
-    {
-        return Push(DISTIMGUI_ARG_BUF, value, 0u, capacity);
-    }
-    Call& v2(float* value)
-    {
-        return Push(DISTIMGUI_ARG_VEC2, value, 0u, 0u);
-    }
-    Call& v4(float* value)
-    {
-        return Push(DISTIMGUI_ARG_VEC4, value, 0u, 0u);
-    }
-    Call& floats(float* value, std::uint32_t count)
-    {
-        return Push(DISTIMGUI_ARG_FLOATS, value, count, 0u);
-    }
-    Call& doubles(double* value, std::uint32_t count)
-    {
-        return Push(DISTIMGUI_ARG_DOUBLES, value, count, 0u);
-    }
-    Call& ints(int* value, std::uint32_t count)
-    {
-        return Push(DISTIMGUI_ARG_INTS, value, count, 0u);
-    }
-    Call& ptr(void* value)
-    {
-        return Push(DISTIMGUI_ARG_PTR, value, 0u, 0u);
-    }
-    int exec(int* result = nullptr)
-    {
-        return distimgui_ct_invoke(function_, args_.empty() ? nullptr : args_.data(), static_cast<std::uint32_t>(args_.size()), result);
-    }
-    const char* error() const
-    {
-        return "direct plugin call failed";
-    }
-    static int describe(const char*, const char*, distimgui_signature*)
-    {
-        return DISTIMGUI_CALL_OK;
-    }
-
-private:
-    Call& Push(std::uint32_t kind, void* value, std::uint32_t count, std::uint32_t capacity)
-    {
-        distimgui_arg arg = {};
-        arg.kind = kind;
-        arg.count = count;
-        arg.value = value;
-        arg.capacity = capacity;
-        args_.push_back(arg);
-        return *this;
-    }
-    const char* function_;
-    std::vector<distimgui_arg> args_;
-#else
     Call(const char* module, const char* function)
         : call_(module, function)
     {
@@ -253,7 +172,6 @@ private:
 
 private:
     distimgui::client::Call call_;
-#endif
 };
 
 // String-returning calls: the plugin writes into a stack buffer and returns the full length, so
@@ -290,7 +208,387 @@ inline std::string ReadString(const char* function, const int* args, int arg_cou
     return std::string();
 }
 }  // namespace detail
+#endif
 
+#if defined(DISTIMGUICOLORTEXTEDIT_DIRECT)
+/* --- direct calls into the linked ImGuiColorTextEdit library (STATIC/SHARED) --- */
+namespace detail
+{
+struct DirectEditor
+{
+    TextEditor* editor = nullptr;
+    int changes = 0;
+};
+
+std::vector<DirectEditor*>& DirectEditors();
+
+inline DirectEditor* DirectFromHandle(int handle)
+{
+    std::vector<DirectEditor*>& editors = DirectEditors();
+    if (handle < 1 || static_cast<std::size_t>(handle) > editors.size())
+    {
+        return nullptr;
+    }
+    return editors[static_cast<std::size_t>(handle - 1)];
+}
+}  // namespace detail
+
+inline int CreateEditor()
+{
+    detail::DirectEditor* instance = new detail::DirectEditor();
+    instance->editor = new TextEditor();
+    instance->editor->SetChangeCallback(
+        [instance]()
+        {
+            instance->changes++;
+        });
+    detail::DirectEditors().push_back(instance);
+    return static_cast<int>(detail::DirectEditors().size());
+}
+
+inline void DestroyEditor(int editor)
+{
+    detail::DirectEditor* instance = detail::DirectFromHandle(editor);
+    if (instance == nullptr)
+    {
+        return;
+    }
+    detail::DirectEditors()[static_cast<std::size_t>(editor - 1)] = nullptr;
+    delete instance->editor;
+    delete instance;
+}
+
+inline bool ShowEditor(int editor,
+                       const char* title = "##editor",
+                       const ImVec2& size = ImVec2(0.0f, 0.0f),
+                       ImGuiChildFlags child_flags = ImGuiChildFlags_None,
+                       ImGuiWindowFlags window_flags = ImGuiWindowFlags_NoMove | ImGuiWindowFlags_HorizontalScrollbar)
+{
+    detail::DirectEditor* instance = detail::DirectFromHandle(editor);
+    if (instance == nullptr)
+    {
+        return false;
+    }
+    return instance->editor->Render(title != nullptr ? title : "##editor", size, child_flags, window_flags);
+}
+
+inline void SetFocus(int editor)
+{
+    if (detail::DirectEditor* instance = detail::DirectFromHandle(editor))
+    {
+        instance->editor->SetFocus();
+    }
+}
+
+inline void SetText(int editor, const char* utf8)
+{
+    if (detail::DirectEditor* instance = detail::DirectFromHandle(editor))
+    {
+        instance->editor->SetText(std::string_view(utf8 != nullptr ? utf8 : ""));
+        instance->changes++;
+    }
+}
+
+inline std::string GetText(int editor)
+{
+    detail::DirectEditor* instance = detail::DirectFromHandle(editor);
+    return instance != nullptr ? instance->editor->GetText() : std::string();
+}
+
+inline bool IsEmpty(int editor)
+{
+    detail::DirectEditor* instance = detail::DirectFromHandle(editor);
+    return instance != nullptr && instance->editor->IsEmpty();
+}
+
+inline int GetLineCount(int editor)
+{
+    detail::DirectEditor* instance = detail::DirectFromHandle(editor);
+    return instance != nullptr ? static_cast<int>(instance->editor->GetLineCount()) : 0;
+}
+
+inline std::string GetLineText(int editor, int line)
+{
+    detail::DirectEditor* instance = detail::DirectFromHandle(editor);
+    return instance != nullptr ? instance->editor->GetLineText(static_cast<std::size_t>(line < 0 ? 0 : line)) : std::string();
+}
+
+inline std::string GetSectionText(int editor, int start_line, int start_index, int end_line, int end_index)
+{
+    detail::DirectEditor* instance = detail::DirectFromHandle(editor);
+    if (instance == nullptr)
+    {
+        return std::string();
+    }
+    const TextEditor::DocPos start(static_cast<std::size_t>(start_line < 0 ? 0 : start_line),
+                                   static_cast<std::size_t>(start_index < 0 ? 0 : start_index));
+    const TextEditor::DocPos end(static_cast<std::size_t>(end_line < 0 ? 0 : end_line), static_cast<std::size_t>(end_index < 0 ? 0 : end_index));
+    return instance->editor->GetSectionText(start, end);
+}
+
+inline std::vector<std::string> GetLanguageNames()
+{
+    return TextEditor::GetRegisteredLanguages();
+}
+
+inline bool SetLanguage(int editor, const char* name)
+{
+    detail::DirectEditor* instance = detail::DirectFromHandle(editor);
+    if (instance == nullptr)
+    {
+        return false;
+    }
+    const TextEditor::Language* language = name != nullptr && name[0] != 0 ? TextEditor::LookupLanguage(name) : nullptr;
+    if (name != nullptr && name[0] != 0 && language == nullptr)
+    {
+        return false;
+    }
+    instance->editor->SetLanguage(language);
+    return true;
+}
+
+inline bool SetLanguageByExtension(int editor, const char* extension)
+{
+    detail::DirectEditor* instance = detail::DirectFromHandle(editor);
+    if (instance == nullptr)
+    {
+        return false;
+    }
+    const TextEditor::Language* language = TextEditor::LookupLanguageByExtension(extension != nullptr ? extension : "");
+    if (language == nullptr)
+    {
+        return false;
+    }
+    instance->editor->SetLanguage(language);
+    return true;
+}
+
+inline std::string GetLanguageName(int editor)
+{
+    detail::DirectEditor* instance = detail::DirectFromHandle(editor);
+    return instance != nullptr ? instance->editor->GetLanguageName() : std::string();
+}
+
+inline int GetPaletteColorCount()
+{
+    return static_cast<int>(TextEditor::Color::count);
+}
+
+inline void SetDarkPalette(int editor)
+{
+    if (detail::DirectEditor* instance = detail::DirectFromHandle(editor))
+    {
+        instance->editor->SetPalette(TextEditor::GetDarkPalette());
+    }
+}
+
+inline void SetLightPalette(int editor)
+{
+    if (detail::DirectEditor* instance = detail::DirectFromHandle(editor))
+    {
+        instance->editor->SetPalette(TextEditor::GetLightPalette());
+    }
+}
+
+inline void SetPaletteColor(int editor, int color_index, std::uint32_t color)
+{
+    detail::DirectEditor* instance = detail::DirectFromHandle(editor);
+    if (instance == nullptr || color_index < 0 || color_index >= static_cast<int>(TextEditor::Color::count))
+    {
+        return;
+    }
+    TextEditor::Palette palette = instance->editor->GetPalette();
+    palette[static_cast<std::size_t>(color_index)] = static_cast<ImU32>(color);
+    instance->editor->SetPalette(palette);
+}
+
+inline std::uint32_t GetPaletteColor(int editor, int color_index)
+{
+    detail::DirectEditor* instance = detail::DirectFromHandle(editor);
+    if (instance == nullptr || color_index < 0 || color_index >= static_cast<int>(TextEditor::Color::count))
+    {
+        return 0u;
+    }
+    return static_cast<std::uint32_t>(instance->editor->GetPalette().get(static_cast<TextEditor::Color>(color_index)));
+}
+
+#define IMGUICT_DIRECT_BOOL_ACCESSORS(Setter, Getter, SetMethod, GetMethod) \
+    inline void Setter(int editor, bool value)                              \
+    {                                                                       \
+        detail::DirectEditor* instance = detail::DirectFromHandle(editor);  \
+        if (instance != nullptr)                                            \
+        {                                                                   \
+            instance->editor->SetMethod(value);                             \
+        }                                                                   \
+    }                                                                       \
+    inline bool Getter(int editor)                                          \
+    {                                                                       \
+        detail::DirectEditor* instance = detail::DirectFromHandle(editor);  \
+        return instance != nullptr && instance->editor->GetMethod();        \
+    }
+
+IMGUICT_DIRECT_BOOL_ACCESSORS(SetInsertSpacesOnTabs, IsInsertSpacesOnTabs, SetInsertSpacesOnTabs, IsInsertSpacesOnTabs)
+IMGUICT_DIRECT_BOOL_ACCESSORS(SetWordWrapEnabled, IsWordWrapEnabled, SetWordWrapEnabled, IsWordWrapEnabled)
+IMGUICT_DIRECT_BOOL_ACCESSORS(SetReadOnlyEnabled, IsReadOnlyEnabled, SetReadOnlyEnabled, IsReadOnlyEnabled)
+IMGUICT_DIRECT_BOOL_ACCESSORS(SetCaretsVisible, IsCaretsVisible, SetCaretsVisible, IsCaretsVisible)
+IMGUICT_DIRECT_BOOL_ACCESSORS(SetAutoIndentEnabled, IsAutoIndentEnabled, SetAutoIndentEnabled, IsAutoIndentEnabled)
+IMGUICT_DIRECT_BOOL_ACCESSORS(SetShowWhitespacesEnabled, IsShowWhitespacesEnabled, SetShowWhitespacesEnabled, IsShowWhitespacesEnabled)
+IMGUICT_DIRECT_BOOL_ACCESSORS(SetShowLineNumbersEnabled, IsShowLineNumbersEnabled, SetShowLineNumbersEnabled, IsShowLineNumbersEnabled)
+IMGUICT_DIRECT_BOOL_ACCESSORS(SetShowMiniMapEnabled, IsShowMiniMapEnabled, SetShowMiniMapEnabled, IsShowMiniMapEnabled)
+IMGUICT_DIRECT_BOOL_ACCESSORS(SetShowCurrentLineHighlightEnabled,
+                              IsShowCurrentLineHighlightEnabled,
+                              SetShowCurrentLineHighlightEnabled,
+                              IsShowCurrentLineHighlightEnabled)
+IMGUICT_DIRECT_BOOL_ACCESSORS(SetShowMatchingBrackets, IsShowingMatchingBrackets, SetShowMatchingBrackets, IsShowingMatchingBrackets)
+IMGUICT_DIRECT_BOOL_ACCESSORS(SetShowCodeBlockLines, IsShowingCodeBlockLines, SetShowCodeBlockLines, IsShowingCodeBlockLines)
+IMGUICT_DIRECT_BOOL_ACCESSORS(SetCompletePairedGlyphs, IsCompletingPairedGlyphs, SetCompletePairedGlyphs, IsCompletingPairedGlyphs)
+IMGUICT_DIRECT_BOOL_ACCESSORS(SetLineFoldingEnabled, IsLineFoldingEnabled, SetLineFoldingEnabled, IsLineFoldingEnabled)
+IMGUICT_DIRECT_BOOL_ACCESSORS(SetOverwriteEnabled, IsOverwriteEnabled, SetOverwriteEnabled, IsOverwriteEnabled)
+IMGUICT_DIRECT_BOOL_ACCESSORS(SetSmoothScrollingEnabled, IsSmoothScrollingEnabled, SetSmoothScrollingEnabled, IsSmoothScrollingEnabled)
+
+#undef IMGUICT_DIRECT_BOOL_ACCESSORS
+
+inline void SetTabSize(int editor, int value)
+{
+    if (detail::DirectEditor* instance = detail::DirectFromHandle(editor))
+    {
+        instance->editor->SetTabSize(static_cast<std::size_t>(value > 0 ? value : 1));
+    }
+}
+
+inline int GetTabSize(int editor)
+{
+    detail::DirectEditor* instance = detail::DirectFromHandle(editor);
+    return instance != nullptr ? static_cast<int>(instance->editor->GetTabSize()) : 0;
+}
+
+inline void SetLineSpacing(int editor, float value)
+{
+    if (detail::DirectEditor* instance = detail::DirectFromHandle(editor))
+    {
+        instance->editor->SetLineSpacing(value);
+    }
+}
+
+inline float GetLineSpacing(int editor)
+{
+    detail::DirectEditor* instance = detail::DirectFromHandle(editor);
+    return instance != nullptr ? instance->editor->GetLineSpacing() : 0.0f;
+}
+
+inline bool CanUndo(int editor)
+{
+    detail::DirectEditor* instance = detail::DirectFromHandle(editor);
+    return instance != nullptr && instance->editor->CanUndo();
+}
+
+inline bool CanRedo(int editor)
+{
+    detail::DirectEditor* instance = detail::DirectFromHandle(editor);
+    return instance != nullptr && instance->editor->CanRedo();
+}
+
+#define IMGUICT_DIRECT_ACTION(Method)                                          \
+    inline void Method(int editor)                                             \
+    {                                                                          \
+        if (detail::DirectEditor* instance = detail::DirectFromHandle(editor)) \
+        {                                                                      \
+            instance->editor->Method();                                        \
+        }                                                                      \
+    }
+
+IMGUICT_DIRECT_ACTION(Undo)
+IMGUICT_DIRECT_ACTION(Redo)
+IMGUICT_DIRECT_ACTION(Cut)
+IMGUICT_DIRECT_ACTION(Copy)
+IMGUICT_DIRECT_ACTION(Paste)
+IMGUICT_DIRECT_ACTION(SelectAll)
+IMGUICT_DIRECT_ACTION(ClearCursors)
+IMGUICT_DIRECT_ACTION(ClearMarkers)
+IMGUICT_DIRECT_ACTION(ClearSquiggles)
+
+#undef IMGUICT_DIRECT_ACTION
+
+inline void SetCursor(int editor, int line, int index)
+{
+    if (detail::DirectEditor* instance = detail::DirectFromHandle(editor))
+    {
+        instance->editor->SetCursor(
+            TextEditor::DocPos(static_cast<std::size_t>(line < 0 ? 0 : line), static_cast<std::size_t>(index < 0 ? 0 : index)));
+    }
+}
+
+inline void GetCursorPosition(int editor, int* line, int* index)
+{
+    detail::DirectEditor* instance = detail::DirectFromHandle(editor);
+    if (instance == nullptr)
+    {
+        if (line != nullptr)
+        {
+            *line = 0;
+        }
+        if (index != nullptr)
+        {
+            *index = 0;
+        }
+        return;
+    }
+    const TextEditor::DocPos pos = instance->editor->GetMainCursorPosition();
+    if (line != nullptr)
+    {
+        *line = static_cast<int>(pos.line);
+    }
+    if (index != nullptr)
+    {
+        *index = static_cast<int>(pos.index);
+    }
+}
+
+inline void ScrollToLine(int editor, int line, int alignment = 1)
+{
+    if (detail::DirectEditor* instance = detail::DirectFromHandle(editor))
+    {
+        const TextEditor::Scroll scroll = alignment <= 0 ? TextEditor::Scroll::alignTop
+                                        : alignment == 1 ? TextEditor::Scroll::alignMiddle
+                                                         : TextEditor::Scroll::alignBottom;
+        instance->editor->ScrollToLine(static_cast<std::size_t>(line < 0 ? 0 : line), scroll);
+    }
+}
+
+inline void AddMarker(int editor, int line, std::uint32_t line_color, std::uint32_t text_color, const char* line_tooltip, const char* text_tooltip)
+{
+    if (detail::DirectEditor* instance = detail::DirectFromHandle(editor))
+    {
+        instance->editor->AddMarker(static_cast<std::size_t>(line < 0 ? 0 : line),
+                                    static_cast<ImU32>(line_color),
+                                    static_cast<ImU32>(text_color),
+                                    line_tooltip,
+                                    text_tooltip);
+    }
+}
+
+inline void AddSquiggle(
+    int editor, int start_line, int start_index, int end_line, int end_index, int type, std::uint32_t color, const char* tooltip = "", int style = 0)
+{
+    if (detail::DirectEditor* instance = detail::DirectFromHandle(editor))
+    {
+        instance->editor->AddSquiggle(
+            TextEditor::DocPos(static_cast<std::size_t>(start_line < 0 ? 0 : start_line),
+                               static_cast<std::size_t>(start_index < 0 ? 0 : start_index)),
+            TextEditor::DocPos(static_cast<std::size_t>(end_line < 0 ? 0 : end_line), static_cast<std::size_t>(end_index < 0 ? 0 : end_index)),
+            static_cast<std::size_t>(type < 0 ? 0 : type),
+            static_cast<ImU32>(color),
+            tooltip,
+            style == 1 ? TextEditor::SquiggleStyle::background : TextEditor::SquiggleStyle::wave);
+    }
+}
+
+inline int GetChangeCount(int editor)
+{
+    detail::DirectEditor* instance = detail::DirectFromHandle(editor);
+    return instance != nullptr ? instance->changes : 0;
+}
+#else
 /* ------------------------------------------------------------------ lifecycle */
 
 /** Creates an editor inside the plugin. Returns its handle (>= 1), or 0 when the plugin refuses. */
@@ -683,4 +981,5 @@ inline int GetChangeCount(int editor)
     int count = 0;
     return call.exec(&count) == DISTIMGUI_CALL_OK ? count : 0;
 }
+#endif
 }  // namespace ImGuiColorTextEdit

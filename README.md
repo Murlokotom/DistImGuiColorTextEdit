@@ -33,8 +33,8 @@ Common lifecycle functions in every mode:
 
 - `ImGuiColorTextEdit::Available()` — true in STATIC/SHARED; checks that the `colortextedit` module
   is loaded in IPLUGIN;
-- `ImGuiColorTextEdit::Initialize()` — returns true in STATIC/SHARED; returns `Available()` in
-  IPLUGIN;
+- `ImGuiColorTextEdit::Initialize()` — in STATIC/SHARED registers the `colortextedit` tunnel table
+  idempotently (for Lua/IPLUGIN dispatch) and returns true; returns `Available()` in IPLUGIN;
 - `ImGuiColorTextEdit::Shutdown()` — no-op in all modes.
 
 `ShowEditor` draws in the host's current window at the current cursor position in all modes.
@@ -48,10 +48,31 @@ doc/usage.md section 1.4 for details, including why FreeType and stb_truetype me
 
 The upstream `TextEditor.cpp` is compiled unmodified against the host's Dear ImGui headers:
 
-- in `STATIC`/`SHARED` its `ImGui::` calls resolve to the host runtime linked by the plugin;
+- in `STATIC`/`SHARED` its `ImGui::` calls resolve to the host runtime linked by the plugin, and the
+  free functions in `colortextedit.hpp` call the linked `TextEditor` class directly (no tunnel
+  serialization is used);
 - in `IPLUGIN` `src/imgui_tunnel_shim.cpp` implements the `ImGui::` functions and `ImDrawList`
   methods through `distimgui_ui_tunnel` (host services v6, UI tunnel v5), executed on the host's
   context by the host services.
+
+### Direct upstream API
+
+In `STATIC`/`SHARED` the original upstream API is available as well. The unmodified public headers
+are installed under `include/ImGuiColorTextEdit/` (for example `TextEditor.h`,
+`TextEditorLanguages.h`, `languages/`, `extras/`), and the plugin target propagates both
+`include/` and `include/ImGuiColorTextEdit/`. A consumer can therefore use either the wrapper or
+the original classes:
+
+```cpp
+#include "TextEditor.h"          // or "ImGuiColorTextEdit/TextEditor.h"
+
+TextEditor editor;
+editor.SetText("int main() { return 0; }\n");
+```
+
+The wrapper handles are still the same integers (`CreateEditor`, `DestroyEditor`, ...) and remain
+compatible with existing code; internally they now own a real `TextEditor`. Upstream headers are
+only installed when `STATIC` or `SHARED` is enabled.
 
 In IPLUGIN mode the plugin links its C++ runtime statically, exports
 `distimgui_plugin_export_v1`, imports no host `imgui`/`dist_imgui` symbol and can be built by a
@@ -63,6 +84,7 @@ package; SHARED requires `SINGLE_SHARED` or `SEPARATED_SHARED`.
 ```
 include/distimgui_colortextedit/colortextedit.hpp   single public header (mode-aware)
 src/plugin.cpp                                      plugin implementation and tunnel adapters
+include/ImGuiColorTextEdit/ (installed, direct)     unmodified upstream public headers
 src/imgui_tunnel_shim.cpp/.h                        ImGui:: adapter for IPLUGIN only
 third_party/ImGuiColorTextEdit/                     unmodified upstream sources
 tests/editor_smoke/                                 common test source built per enabled mode

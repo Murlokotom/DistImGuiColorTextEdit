@@ -18,6 +18,7 @@
 
 #if defined(DISTIMGUICOLORTEXTEDIT_DIRECT)
 #define DISTIMGUICT_DIRECT 1
+#include "host/distimgui_host_services.h"
 #else
 #include "imgui_tunnel_shim.h"
 
@@ -1196,6 +1197,17 @@ extern "C" DISTIMGUI_PLUGIN_EXPORT int distimgui_ct_invoke(const char* function,
     return DISTIMGUI_CALL_UNKNOWN_FUNCTION;
 }
 }  // namespace
+
+extern "C" DISTIMGUI_PLUGIN_EXPORT int distimgui_ct_register_tunnel()
+{
+    const distimgui_host_services* host = distimgui_host_services_instance();
+    if (host == nullptr || host->tunnel_register == nullptr)
+    {
+        return 1;
+    }
+    return host->tunnel_register(host->user, "colortextedit", kEntries, static_cast<std::uint32_t>(sizeof(kEntries) / sizeof(kEntries[0]))) == 0 ? 0
+                                                                                                                                                 : 1;
+}
 #else
 /* ------------------------------------------------------------------ plugin lifecycle */
 

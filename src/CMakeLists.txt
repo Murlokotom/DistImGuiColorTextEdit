@@ -2,11 +2,16 @@
 set(DISTIMGUICT_PLUGIN_SOURCES
     "${CMAKE_CURRENT_SOURCE_DIR}/plugin.cpp"
     "${DISTIMGUICT_THIRD_PARTY_DIR}/TextEditor.cpp")
+set(DISTIMGUICT_DIRECT_SOURCES
+    "${CMAKE_CURRENT_SOURCE_DIR}/direct.cpp")
 
 function(distimgui_ct_configure_target target)
     target_include_directories(${target} PUBLIC
         "$<BUILD_INTERFACE:${PROJECT_SOURCE_DIR}/include>"
-        "$<INSTALL_INTERFACE:include>")
+        "$<BUILD_INTERFACE:${PROJECT_SOURCE_DIR}/third_party>"
+        "$<BUILD_INTERFACE:${PROJECT_SOURCE_DIR}/third_party/ImGuiColorTextEdit>"
+        "$<INSTALL_INTERFACE:include>"
+        "$<INSTALL_INTERFACE:include/ImGuiColorTextEdit>")
     target_include_directories(${target} PRIVATE
         "${CMAKE_CURRENT_SOURCE_DIR}"
         "${DISTIMGUI_INCLUDE_DIR}"
@@ -23,11 +28,14 @@ endfunction()
 
 # STATIC: a single archive linked into the executable; uses the host's Dear ImGui directly.
 if(STATIC)
-    add_library(distimgui_colortextedit_static STATIC ${DISTIMGUICT_PLUGIN_SOURCES})
+    add_library(distimgui_colortextedit_static STATIC ${DISTIMGUICT_PLUGIN_SOURCES} ${DISTIMGUICT_DIRECT_SOURCES})
     distimgui_ct_configure_target(distimgui_colortextedit_static)
     target_compile_definitions(distimgui_colortextedit_static PRIVATE DISTIMGUICOLORTEXTEDIT_STATIC=1 DISTIMGUICOLORTEXTEDIT_DIRECT=1)
     target_compile_definitions(distimgui_colortextedit_static INTERFACE DISTIMGUICOLORTEXTEDIT_STATIC=1)
     target_link_libraries(distimgui_colortextedit_static PUBLIC DistImgui::runtime)
+    if(TARGET DistImgui::dist_imgui_host_services)
+        target_link_libraries(distimgui_colortextedit_static PUBLIC DistImgui::dist_imgui_host_services)
+    endif()
     set_target_properties(distimgui_colortextedit_static PROPERTIES
         CXX_STANDARD ${DISTIMGUICT_DIRECT_CXX_STANDARD}
         CXX_STANDARD_REQUIRED ON
@@ -37,11 +45,17 @@ endif()
 
 # SHARED: an unisolated DLL + import library linked to the host shared runtime (same compiler/CRT).
 if(SHARED)
-    add_library(distimgui_colortextedit_shared SHARED ${DISTIMGUICT_PLUGIN_SOURCES})
+    add_library(distimgui_colortextedit_shared SHARED ${DISTIMGUICT_PLUGIN_SOURCES} ${DISTIMGUICT_DIRECT_SOURCES})
     distimgui_ct_configure_target(distimgui_colortextedit_shared)
     target_compile_definitions(distimgui_colortextedit_shared PRIVATE DISTIMGUICOLORTEXTEDIT_SHARED=1 DISTIMGUICOLORTEXTEDIT_DIRECT=1)
     target_compile_definitions(distimgui_colortextedit_shared INTERFACE DISTIMGUICOLORTEXTEDIT_SHARED=1)
     target_link_libraries(distimgui_colortextedit_shared PUBLIC DistImgui::runtime)
+    if(TARGET DistImgui::dist_imgui_host_services)
+        target_link_libraries(distimgui_colortextedit_shared PUBLIC DistImgui::dist_imgui_host_services)
+    endif()
+    set_target_properties(distimgui_colortextedit_shared PROPERTIES
+        CXX_VISIBILITY_PRESET default
+        VISIBILITY_INLINES_HIDDEN OFF)
     if(WIN32)
         target_link_options(distimgui_colortextedit_shared PRIVATE
             -Wl,--export-all-symbols -Wl,--enable-runtime-pseudo-reloc)
