@@ -1294,7 +1294,7 @@ const char* PluginManifest()
 {
     static const std::string manifest = []()
     {
-        distimgui::sdk::Manifest m("colortextedit", "ImGuiColorTextEdit isolated widget", "1.93.1", CompilerName());
+        distimgui::sdk::Manifest m("colortextedit", "ImGuiColorTextEdit isolated widget", "1.93.1.01", CompilerName());
         m.services(5, 5)
             .capability("widgets", "true")
             .capability("text_editor", "true")
@@ -1401,7 +1401,7 @@ const distimgui_plugin_export kExport = {
     5u,
     "colortextedit",
     "ImGuiColorTextEdit isolated widget",
-    "1.93.1",
+    "1.93.1.01",
 #if defined(__clang__)
     "clang " __clang_version__,
 #elif defined(__GNUC__)
