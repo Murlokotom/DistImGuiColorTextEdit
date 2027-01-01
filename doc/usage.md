@@ -16,9 +16,11 @@ The same header and library sources build in three independent modes:
 If no mode macro is defined the header defaults to `IPLUGIN` (calls are no-ops/default values when
 the plugin is not loaded). `STATIC`/`SHARED` require the linked library; their wrappers call the
 linked `TextEditor` class directly and the host Dear ImGui runtime directly. `IPLUGIN` uses the C
-ABI, host services v5 and UI tunnel v4; its tunnel module is `colortextedit`. The tunnel table is
-also registered in `STATIC`/`SHARED` by `Initialize()` for Lua and IPLUGIN-style dispatch; the
-direct wrappers do not use it.
+ABI, host services range 5..5 (current host services v7 is append-only compatible) and UI tunnel v6;
+its tunnel module is `colortextedit`. The tunnel table is also registered in `STATIC`/`SHARED` by
+`Initialize()` for Lua and IPLUGIN-style dispatch; the direct wrappers do not use it. Upstream
+documentation for the original API: [ImGuiColorTextEdit docs](https://github.com/goossens/ImGuiColorTextEdit/tree/master/docs)
+and [README](https://github.com/goossens/ImGuiColorTextEdit/blob/master/README.md).
 
 | Item | Value |
 |---|---|
@@ -26,7 +28,7 @@ direct wrappers do not use it.
 | Upstream headers (STATIC/SHARED) | installed under `include/ImGuiColorTextEdit/` (`TextEditor.h`, `languages/`, `extras/`) |
 | Library names | `libdistimgui_colortextedit_static.a`, `libdistimgui_colortextedit_shared.dll`, `libdistimgui_colortextedit_iplugin.dll` |
 | Tunnel module name (IPLUGIN) | `colortextedit` |
-| Host services (IPLUGIN) | version **5** with UI tunnel version **4** |
+| Host services (IPLUGIN) | services range **5..5** (current host v7 compatible) with UI tunnel version **6** |
 | Lifecycle | `Available()`, `Initialize()`, `Shutdown()` in every mode |
 | Manifest (IPLUGIN) | `distimgui_loader_plugin_manifest()`: module `colortextedit`, services 5..5, 70 widgets |
 
@@ -75,8 +77,8 @@ ImGuiColorTextEdit::Shutdown();
 table idempotently (using the host services instance) and returns true, so Lua or other tunnel
 clients can still dispatch calls in direct builds. In IPLUGIN, `Available()` checks whether the
 module is loaded and `Initialize()` returns `Available()`; the plugin is loaded with the standard
-distimgui loader and receives the host services table (version 5 with UI tunnel v4), registering
-its widget table under `colortextedit`:
+distimgui loader and receives the host services table (declared range 5..5, UI tunnel v6),
+registering its widget table under `colortextedit`:
 
 ```cpp
 #include "distimgui_colortextedit/colortextedit.hpp"
@@ -230,15 +232,15 @@ repository's tests run the plugin in-process; broker execution is provided by di
 
 ## 2. How the tunnel is organised (IPLUGIN)
 
-In STATIC/SHARED modes the header functions call the linked plugin library directly; this
-section and the tunnel notes describe the IPLUGIN path.
+In `STATIC`/`SHARED` modes the header functions call the linked upstream `TextEditor` directly; this
+section and the tunnel notes describe the `IPLUGIN` path.
 
 - **No Dear ImGui source in the plugin.** `third_party/ImGuiColorTextEdit/TextEditor.cpp` is
   compiled unmodified against the host's Dear ImGui headers for types and enums only.
   `src/imgui_tunnel_shim.cpp` defines the `ImGui::` functions, `ImDrawList` methods, global
   `GImGui` context pointer and fake `ImGuiContext` / `ImGuiWindow` / `ImGuiIO` / `ImGuiStyle` /
   `ImFont` storage that the upstream code references, and forwards every operation to
-  `distimgui_host_services::ui` (`distimgui_ui_tunnel`, version 4).
+  `distimgui_host_services::ui` (`distimgui_ui_tunnel`, version 6).
 - **One frame snapshot per `ShowEditor`.** `ShowEditor` brackets `TextEditor::Render()` with
   `ImGuiTunnel_BeginFrame()` / `ImGuiTunnel_EndFrame()`: the shim copies the host frame state
   (`get_frame_state`: IO fields, style, font metrics, window geometry, clip rect, queued UTF-8
@@ -250,8 +252,7 @@ section and the tunnel notes describe the IPLUGIN path.
   draw-list primitives (`draw_rect*`, `draw_line`, `draw_circle*`, `draw_triangle`, `draw_text`,
   `draw_glyph`, clip rects, channels) all run inside the host's Dear ImGui frame on the host's
   current window, using the host's font, layout and clipping.
-- **Clipboard** goes through the host services (`io_get_clipboard` / `io_set_clipboard`, services
-  version 4).
+- **Clipboard** goes through the host services (`io_get_clipboard` / `io_set_clipboard`).
 - **Widget tunnel adapters.** `src/plugin.cpp` registers the module `colortextedit` with typed
   adapters; handles are indices into a vector of `EditorInstance*`. Output strings are written into
   caller buffers (`BUF` arguments); integers are passed by value; the `ReadString` helper in the

@@ -25,8 +25,8 @@ against the host's Dear ImGui **headers** for types, enums and flags (from the i
 package). `src/imgui_tunnel_shim.cpp` defines the `ImGui::` functions, global `GImGui` context
 pointer and `ImDrawList` / `ImFont` methods that `TextEditor.cpp` references (the list is exactly
 what the linker asks for with `-Wl,--no-undefined`), and implements each one by calling
-`distimgui_host_services::ui` — the UI tunnel of host services version 5 declared in
-`include/host/distimgui_ui_tunnel.h`.
+`distimgui_host_services::ui` — the UI tunnel declared in
+`include/host/distimgui_ui_tunnel.h` (current UI tunnel version 6).
 
 The tunnel runs every operation on the host's own Dear ImGui context and current window, inside the
 host frame:
@@ -50,7 +50,7 @@ window inner rect, scrollbars, viewport id, clip rect, queued UTF-8 text convert
 and whose `_ClipRectStack` mirrors `PushClipRect`/`PopClipRect` and the host's clip rect. At the end
 `io.WantCaptureMouse` is copied back to the host with `ui->set_want_capture_mouse`.
 
-Clipboard: `ImGui::GetClipboardText`/`SetClipboardText` use the host services v4 clipboard functions
+Clipboard: `ImGui::GetClipboardText`/`SetClipboardText` use the host services clipboard functions
 (`io_get_clipboard`/`io_set_clipboard`).
 
 ## Plugin side
@@ -63,24 +63,24 @@ inside the plugin; the host sees primitives and copies output strings into its o
 
 `include/distimgui_colortextedit/colortextedit.hpp` is the host-side ImGui-like API (C++17,
 header-only): lifecycle, `ShowEditor`, `SetFocus`, text, language, palette, configuration, editing,
-markers, squiggles and `GetChangeCount`. It builds one tunnel call per function.
+markers, squiggles and `GetChangeCount`. In `IPLUGIN` it builds one tunnel call per function; in
+`STATIC`/`SHARED` the same wrappers call the linked `TextEditor` class directly.
 
-## Host services version 5
+## Host services and UI tunnel
 
-The UI tunnel was added in distimgui as services version 5: `distimgui_host_services` gained one
-appended pointer, `const distimgui_ui_tunnel* ui`, whose table and frame-state struct live in
-`include/host/distimgui_ui_tunnel.h`. The loader treats the services table as append-only, so older
-plugins (v2..v4) still load into a v5 host; this plugin declares services 5..5 and is refused by
-older hosts with a clear reason (verified in `editor_smoke`). The table is also appended to the host
-services version 4 that already existed (input snapshot `io_get_state`, clipboard, `draw_mesh`).
+`distimgui_host_services` exposes the UI tunnel through `const distimgui_ui_tunnel* ui`, declared in
+`include/host/distimgui_ui_tunnel.h` (current UI tunnel version 6). This plugin declares host
+services range 5..5 in its manifest; current host services v7 is append-only compatible and accepts
+the range, while hosts without the required services are refused with a clear reason (verified in
+`editor_smoke`).
 
-## Limits and future work
+## Limits
 
-- UI tunnel v3 made `InputText` host-buffer owned (`input_text` / `input_text_result`) and the
-  value-based widgets use result structs, so no plugin callback or buffer pointer crosses the
-  boundary for the widgets the editor uses. The broker process serves the UI tunnel over IPC
-  (`UI_CALL`/`UI_REPLY`); this editor's own tests run in-process, and the plugin can also be
-  hosted by distimgui's broker process.
+- `InputText` is host-buffer owned (`input_text` / `input_text_result`) and value-based widgets
+  use result structs, so no plugin callback or buffer pointer crosses the boundary for the widgets
+  the editor uses. The broker process serves the UI tunnel over IPC (`UI_CALL`/`UI_REPLY`); this
+  editor's own tests run in-process, and the plugin can also be hosted by distimgui's broker
+  process.
 - One fake IO state is shared by all editors. Two visible editors in the same host frame would both
   consume the same queued text characters; a single focused editor per frame is supported.
 - `PlatformImeData` written by the upstream code is captured in the shim's fake context and not

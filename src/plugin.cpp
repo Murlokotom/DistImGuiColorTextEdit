@@ -1,4 +1,4 @@
-// ImGuiColorTextEdit as an isolated distimgui widget plugin (host services version 5, UI tunnel v4).
+// ImGuiColorTextEdit as an isolated distimgui widget plugin (host services range 5..5, UI tunnel v6).
 //
 // The unmodified upstream sources (third_party/ImGuiColorTextEdit) are compiled against the host's
 // Dear ImGui headers for types, enums and flags only; no Dear ImGui source is compiled into or
@@ -1246,7 +1246,7 @@ int32_t PluginInit(const distimgui_host_services* host, void** out_state, const 
     {
         if (out_reason != nullptr)
         {
-            *out_reason = "host services version 5 (the UI tunnel for Dear ImGui widgets) are required";
+            *out_reason = "host services version 5 and UI tunnel version 6 are required";
         }
         return DISTIMGUI_PLUGIN_UNSUPPORTED;
     }
@@ -1298,7 +1298,7 @@ const char* PluginManifest()
         m.services(5, 5)
             .capability("widgets", "true")
             .capability("text_editor", "true")
-            .capability("ui_tunnel", "4")
+            .capability("ui_tunnel", "6")
             .requirement("host_services", "5")
             .widget("colortextedit", "CreateEditor", "", 0, 0, "int", "Creates an editor inside the plugin; returns its handle (0 on failure)")
             .widget("colortextedit", "DestroyEditor", "int", 1, 1, "void", "Destroys an editor and releases its resources")

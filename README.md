@@ -10,7 +10,7 @@ The plugin builds in three independent modes from the same sources and the same 
 |---|---|---|---|
 | Static | `STATIC` | `libdistimgui_colortextedit_static.a` | calls the host Dear ImGui directly |
 | Shared | `SHARED` | `libdistimgui_colortextedit_shared.dll` + import lib | calls the host shared runtime directly |
-| Isolated | `IPLUGIN` | `libdistimgui_colortextedit_iplugin.dll` | isolated C ABI + host services v6 + UI tunnel v5 |
+| Isolated | `IPLUGIN` | `libdistimgui_colortextedit_iplugin.dll` | isolated C ABI + host services 5..5 + UI tunnel v6 |
 
 All three options default to `ON`; all enabled modes build together with distinct names.
 
@@ -52,8 +52,8 @@ The upstream `TextEditor.cpp` is compiled unmodified against the host's Dear ImG
   free functions in `colortextedit.hpp` call the linked `TextEditor` class directly (no tunnel
   serialization is used);
 - in `IPLUGIN` `src/imgui_tunnel_shim.cpp` implements the `ImGui::` functions and `ImDrawList`
-  methods through `distimgui_ui_tunnel` (host services v6, UI tunnel v5), executed on the host's
-  context by the host services.
+  methods through `distimgui_ui_tunnel` (host services range 5..5, UI tunnel v6), executed on the
+  host's context by the host services.
 
 ### Direct upstream API
 
@@ -61,7 +61,8 @@ In `STATIC`/`SHARED` the original upstream API is available as well. The unmodif
 are installed under `include/ImGuiColorTextEdit/` (for example `TextEditor.h`,
 `TextEditorLanguages.h`, `languages/`, `extras/`), and the plugin target propagates both
 `include/` and `include/ImGuiColorTextEdit/`. A consumer can therefore use either the wrapper or
-the original classes:
+the original classes. Upstream documentation: [README](https://github.com/goossens/ImGuiColorTextEdit/blob/master/README.md)
+and [docs](https://github.com/goossens/ImGuiColorTextEdit/tree/master/docs).
 
 ```cpp
 #include "TextEditor.h"          // or "ImGuiColorTextEdit/TextEditor.h"
@@ -71,7 +72,7 @@ editor.SetText("int main() { return 0; }\n");
 ```
 
 The wrapper handles are still the same integers (`CreateEditor`, `DestroyEditor`, ...) and remain
-compatible with existing code; internally they now own a real `TextEditor`. Upstream headers are
+compatible with existing code; internally they own a real `TextEditor`. Upstream headers are
 only installed when `STATIC` or `SHARED` is enabled.
 
 In IPLUGIN mode the plugin links its C++ runtime statically, exports
@@ -127,8 +128,9 @@ target_link_libraries(app PRIVATE DistImGuiColorTextEdit::plugin_static) # or pl
 ```
 
 The target propagates the mode macro (`DISTIMGUICOLORTEXTEDIT_STATIC` / `_SHARED` / `_IPLUGIN`).
-For IPLUGIN, load the DLL through `distimgui_loader_plugin_init()` as usual (host services v6 with
-UI tunnel v5).
+For IPLUGIN, load the DLL through `distimgui_loader_plugin_init()` as usual (the plugin declares
+host services range 5..5 and requires UI tunnel v6; current host services v7 is append-only
+compatible).
 
 ## Tests
 
@@ -173,8 +175,10 @@ Screenshots use `distimgui_display_screenshot(display, path)` / `LastScreenshot`
 buffer) and work on both OpenGL and Direct3D 11 backends.
 
 Without including the plugin header, the host calls plugin functions by name through the widget
-tunnel with `distimgui::client::Call` and can discover signatures from the JSON manifest with
-`distimgui::manifest::Document` (`include/sdk/distimgui_client.hpp`, `distimgui_manifest.hpp`):
+tunnel with `distimgui::client::Call` (`include/sdk/distimgui_client.hpp`). In `STATIC`/`SHARED`
+the same interface works after `ImGuiColorTextEdit::Initialize()` registers the tunnel table; in
+`IPLUGIN` the loader installs the backend and the JSON manifest can additionally be inspected with
+`distimgui::manifest::Document` (`distimgui_manifest.hpp`):
 
 ```cpp
 distimgui::client::Call call("<module>", "<Function>");
@@ -183,8 +187,8 @@ int result = 0;
 if (call.exec(&result) != DISTIMGUI_CALL_OK) { /* call.error() */ }
 ```
 
-The distimgui host documentation describes the plugin-side UI tunnel shim and the
-Runner/display/screenshot helpers.
+The [distimgui](https://github.com/Murlokotom/distimgui) host documentation describes the
+plugin-side UI tunnel shim and the Runner/display/screenshot helpers.
 
 ## Releases
 
@@ -194,6 +198,14 @@ Version tags (`v<version>`) trigger the GitHub Actions release workflow. Each re
 - isolated-module archives for Windows x64 (`.zip`) and Linux x64 (`.tar.gz`) containing the
   `IPLUGIN` library, the public header, `LICENSE` and `README.md`.
 
-The plugin libraries statically include the C/C++ runtime and bundled helper libraries; on Windows
-they import only Windows system DLLs, and on Linux they depend only on the standard system C/math
-runtime.
+The `IPLUGIN` library statically includes the C/C++ runtime and bundled helper libraries; on Windows
+it imports only Windows system DLLs, and on Linux it depends only on the standard system C/math
+runtime. `STATIC`/`SHARED` use the host's compiler, shared CRT, ABI and Dear ImGui headers.
+
+## Acknowledgements
+
+- [ImGuiColorTextEdit](https://github.com/goossens/ImGuiColorTextEdit) — the upstream text editor
+  and its [documentation](https://github.com/goossens/ImGuiColorTextEdit/tree/master/docs).
+- [Dear ImGui](https://github.com/ocornut/imgui) — the UI library used by the editor and the host.
+- [distimgui](https://github.com/Murlokotom/distimgui) — the host runtime, plugin infrastructure
+  and helper library this project is built for.
